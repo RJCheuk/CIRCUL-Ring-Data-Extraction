@@ -146,7 +146,13 @@ Do **not** commit participant-level research data or credentials to this reposit
 
 ## Documentation
 
-The current operating protocol is:
+The **full operating protocol and step-by-step extraction guide** is maintained in Google Docs:
+
+[CIRCUL Ring Data Extraction Protocol — Google Doc](https://docs.google.com/document/d/1BPdydw7ip5SgsYL5SJm0ZVazXTyEzQhQiTINa8f3OFQ/edit?usp=sharing)
+
+This GitHub README is intentionally a concise project overview, repository map, setup guide, and coverage summary. The Google Doc is the detailed operational reference for running the workflow, interpreting the UI, and following the extraction protocol.
+
+The repository also includes a versioned local copy of the current protocol:
 
 ```text
 docs/CIRCUL_Ring_Data_Extraction_Protocol_v0.3_UI_Redesign.docx
