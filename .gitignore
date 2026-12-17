@@ -1,0 +1,55 @@
+# Python environments / caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# IDE / OS metadata
+.DS_Store
+__MACOSX/
+.idea/
+.vscode/
+*.swp
+
+# Generated research data and exports
+*.xlsx
+*.xls
+*.csv
+CIRCUL_DATA_*
+CIRCUL_BP_*
+
+# Runtime / debug captures
+*.log
+debug_*.png
+debug_*.xml
+*_debug.png
+*_debug.xml
+*_inspect/
+*_inspect_bundle/
+*_inspect_bundle.zip
+*_probe_output/
+chart_probe_output/
+ui_probe_output/
+
+# Generated test/result snapshots
+*_test_*.json
+*_result_*.json
+metrics_v2_*.json
+metrics_v3_*.json
+nap_*_result_*.json
+abnormal_values_test_result.json
+
+# Local archives / scratch bundles
+*.zip
+*.bak
+*.tmp
+
+# Secrets / local config overrides
+.env
+.env.*
+secrets.*

@@ -1,0 +1,6730 @@
+import re
+import xml.etree.ElementTree as ET
+import calendar
+import copy
+import time
+from datetime import date, timedelta
+
+import pandas as pd
+
+from appium import webdriver
+from appium.options.android import UiAutomator2Options
+from appium.webdriver.common.appiumby import AppiumBy
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+
+from openpyxl.styles import (
+    PatternFill,
+    Font,
+    Alignment,
+    Border,
+    Side
+)
+
+from openpyxl.utils import (
+    get_column_letter
+)
+
+
+# ============================================================
+# Configuration
+# ============================================================
+
+START_DATE = date(2026, 10, 11)
+END_DATE = date(2026, 10, 12)
+
+APPIUM_SERVER = "http://127.0.0.1:4723"
+DEVICE_ID = "emulator-5554"
+
+PACKAGE = "com.circul.zg29"
+SPLASH_ACTIVITY = "com.zhaoguan.zg29.activity.SplashActivity"
+
+OUTPUT_FILE = (
+    f"CIRCUL_DATA_"
+    f"{START_DATE.isoformat()}_to_{END_DATE.isoformat()}.xlsx"
+)
+
+
+# ============================================================
+# Appium Driver
+# ============================================================
+
+def create_driver():
+    options = UiAutomator2Options()
+
+    options.set_capability("platformName", "Android")
+    options.set_capability("appium:automationName", "UiAutomator2")
+    options.set_capability("appium:udid", DEVICE_ID)
+    options.set_capability("appium:appPackage", PACKAGE)
+    options.set_capability("appium:appActivity", SPLASH_ACTIVITY)
+    options.set_capability(
+        "appium:appWaitActivity",
+        "com.zhaoguan.zg29.activity.*"
+    )
+
+    # Preserve existing CIRCUL login/session.
+    options.set_capability("appium:noReset", True)
+
+    print("Connecting to Appium...")
+
+    driver = webdriver.Remote(
+        APPIUM_SERVER,
+        options=options
+    )
+
+    print("Connected!")
+
+    return driver
+
+
+# ============================================================
+# Date Range
+# ============================================================
+
+def date_range(start_date, end_date):
+    if start_date > end_date:
+        raise ValueError(
+            "START_DATE cannot be after END_DATE."
+        )
+
+    current = start_date
+
+    while current <= end_date:
+        yield current
+        current += timedelta(days=1)
+
+
+# ============================================================
+# Navigate to Daily Flow
+# ============================================================
+
+def open_daily_flow(driver):
+    """
+    Find Daily Flow.
+
+    If CIRCUL starts on another page, press Back until
+    the bottom navigation becomes available.
+    """
+
+    daily_flow_id = (
+        "com.circul.zg29:id/"
+        "tab_daily_flow_linear"
+    )
+
+    max_back_attempts = 5
+
+    for attempt in range(max_back_attempts + 1):
+        elements = driver.find_elements(
+            AppiumBy.ID,
+            daily_flow_id
+        )
+
+        if elements:
+            elements[0].click()
+
+            print("Daily Flow opened.")
+
+            time.sleep(2)
+
+            return
+
+        if attempt < max_back_attempts:
+            print(
+                "Daily Flow tab not visible. "
+                "Pressing Back..."
+            )
+
+            driver.back()
+
+            time.sleep(1)
+
+    raise RuntimeError(
+        "Could not navigate to Daily Flow."
+    )
+
+
+# ============================================================
+# Calendar
+# ============================================================
+
+def open_calendar(driver, wait):
+    """
+    Open Calendar using the icon beside the selected date.
+    """
+
+    calendar_icon = wait.until(
+        EC.presence_of_element_located(
+            (
+                AppiumBy.ID,
+                "com.circul.zg29:id/tab_sleep_img"
+            )
+        )
+    )
+
+    rect = calendar_icon.rect
+
+    x = rect["x"] + rect["width"] // 2
+    y = rect["y"] + rect["height"] // 2
+
+    driver.execute_script(
+        "mobile: clickGesture",
+        {
+            "x": x,
+            "y": y
+        }
+    )
+
+    print("Calendar opened.")
+
+    time.sleep(2)
+
+
+def find_month_container(
+    driver,
+    wait,
+    target_date
+):
+    month_name = target_date.strftime(
+        "%B %Y"
+    )
+
+    print(
+        f"Looking for month: "
+        f"{month_name}"
+    )
+
+    month_title = wait.until(
+        EC.presence_of_element_located(
+            (
+                AppiumBy.XPATH,
+                f'//android.widget.TextView'
+                f'[@text="{month_name}"]'
+            )
+        )
+    )
+
+    month_container = wait.until(
+        EC.presence_of_element_located(
+            (
+                AppiumBy.XPATH,
+                f'//android.widget.TextView'
+                f'[@text="{month_name}"]'
+                '/following-sibling::'
+                'android.widget.FrameLayout'
+                '[@resource-id="'
+                'com.circul.zg29:id/'
+                'month_container"]'
+            )
+        )
+    )
+
+    print("Month found.")
+    print(
+        "Month title rect:",
+        month_title.rect
+    )
+    print(
+        "Month container rect:",
+        month_container.rect
+    )
+
+    return month_container
+
+
+def calculate_day_position(
+    target_date,
+    rect
+):
+    """
+    CIRCUL calendar:
+        Sunday -> Saturday
+
+    Python weekday:
+        Monday = 0
+        Sunday = 6
+    """
+
+    first_day = target_date.replace(
+        day=1
+    )
+
+    first_weekday = (
+        first_day.weekday() + 1
+    ) % 7
+
+    index = (
+        first_weekday
+        + target_date.day
+        - 1
+    )
+
+    row = index // 7
+    col = index % 7
+
+    days_in_month = calendar.monthrange(
+        target_date.year,
+        target_date.month
+    )[1]
+
+    rows = (
+        first_weekday
+        + days_in_month
+        + 6
+    ) // 7
+
+    cell_width = rect["width"] / 7
+    cell_height = rect["height"] / rows
+
+    x = (
+        rect["x"]
+        + (col + 0.5) * cell_width
+    )
+
+    y = (
+        rect["y"]
+        + (row + 0.5) * cell_height
+    )
+
+    print("\nCalendar calculation")
+    print("--------------------")
+    print("Target date:", target_date)
+    print("First weekday:", first_weekday)
+    print("Row:", row)
+    print("Column:", col)
+    print("Calendar rows:", rows)
+    print(
+        "Click position:",
+        int(x),
+        int(y)
+    )
+
+    return int(x), int(y)
+
+
+def wait_for_selected_date(
+    driver,
+    wait,
+    target_date
+):
+    expected_text = target_date.strftime(
+        "%b %d"
+    )
+
+    xpath = (
+        '//android.view.ViewGroup['
+        './/android.widget.TextView'
+        '[@resource-id="'
+        'com.circul.zg29:id/tab_sleep_text"'
+        f' and @text="{expected_text}"]'
+        ' and '
+        './/android.widget.ImageView'
+        '[@resource-id="'
+        'com.circul.zg29:id/tab_sleep_img"]'
+        ']'
+    )
+
+    wait.until(
+        EC.presence_of_element_located(
+            (
+                AppiumBy.XPATH,
+                xpath
+            )
+        )
+    )
+
+    print(
+        f"Verified selected date: "
+        f"{expected_text}"
+    )
+
+
+def select_date(
+    driver,
+    wait,
+    target_date
+):
+    month_container = (
+        find_month_container(
+            driver,
+            wait,
+            target_date
+        )
+    )
+
+    rect = month_container.rect
+
+    # --------------------------------------------------------
+    # Verify that the whole month is visible.
+    # --------------------------------------------------------
+
+    first_day = target_date.replace(
+        day=1
+    )
+
+    first_weekday = (
+        first_day.weekday() + 1
+    ) % 7
+
+    days_in_month = calendar.monthrange(
+        target_date.year,
+        target_date.month
+    )[1]
+
+    expected_rows = (
+        first_weekday
+        + days_in_month
+        + 6
+    ) // 7
+
+    # Current Pixel 7 emulator:
+    # one calendar row is approximately 144 px.
+    expected_height = (
+        expected_rows * 144
+    )
+
+    print(
+        f"Expected calendar rows: "
+        f"{expected_rows}"
+    )
+
+    print(
+        f"Expected full month height: "
+        f"{expected_height}px"
+    )
+
+    print(
+        f"Actual visible month height: "
+        f"{rect['height']}px"
+    )
+
+    if (
+        rect["height"]
+        < expected_height - 20
+    ):
+        raise RuntimeError(
+            "Target month appears partially "
+            "off-screen. "
+            f"Expected about {expected_height}px "
+            f"for {expected_rows} rows, "
+            f"but only {rect['height']}px "
+            f"is visible."
+        )
+
+    x, y = calculate_day_position(
+        target_date,
+        rect
+    )
+
+    print(
+        f"\nClicking date "
+        f"{target_date.isoformat()}..."
+    )
+
+    driver.execute_script(
+        "mobile: clickGesture",
+        {
+            "x": x,
+            "y": y
+        }
+    )
+
+    time.sleep(2)
+
+    wait_for_selected_date(
+        driver,
+        wait,
+        target_date
+    )
+
+    time.sleep(1)
+
+    print(
+        f"Target date selected: "
+        f"{target_date.isoformat()}"
+    )
+
+
+# ============================================================
+# Daily Flow Helpers
+# ============================================================
+
+def get_daily_flow_items(driver):
+    return driver.find_elements(
+        AppiumBy.XPATH,
+        '//*[@resource-id="'
+        'com.circul.zg29:id/'
+        'daily_flow_child_rv"]'
+        '/*[@clickable="true"]'
+    )
+
+
+def wait_for_daily_flow(driver, timeout=10):
+    WebDriverWait(
+        driver,
+        timeout
+    ).until(
+        EC.presence_of_element_located(
+            (
+                AppiumBy.ID,
+                "com.circul.zg29:id/"
+                "daily_flow_child_rv"
+            )
+        )
+    )
+
+
+# ============================================================
+# BP Forecast Extraction
+# ============================================================
+
+def extract_visible_bp_records(
+    driver,
+    target_date
+):
+    """
+    Discover BP Forecast cards currently visible in Daily Flow.
+
+    The Daily Flow summary values are kept as a fallback and as
+    the logical identity used to re-find the card after navigation.
+    The full BP record is enriched from the BP forecasts detail page.
+    """
+
+    records = []
+
+    items = get_daily_flow_items(
+        driver
+    )
+
+    print(
+        f"\nVisible Daily Flow items: "
+        f"{len(items)}"
+    )
+
+    for item in items:
+        titles = item.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "daily_flow_blood_title"
+        )
+
+        if not titles:
+            continue
+
+        title = titles[0].text.strip()
+
+        print(
+            f"Blood item found: {title}"
+        )
+
+        # The requested BP workflow now focuses only on BP Forecast.
+        if title.lower() != "bp forecasts":
+            print(
+                f"Skipping {title} "
+                "(BP Forecast only)."
+            )
+            continue
+
+        try:
+            time_text = (
+                item.find_element(
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "daily_flow_blood_time"
+                )
+                .text
+                .strip()
+            )
+
+            sbp_text = (
+                item.find_element(
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "daily_flow_blood_sbp"
+                )
+                .text
+                .strip()
+            )
+
+            dbp_text = (
+                item.find_element(
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "daily_flow_blood_dbp"
+                )
+                .text
+                .strip()
+            )
+
+            record = {
+                "date":
+                    target_date.isoformat(),
+
+                # Internal identity / fallback fields.
+                "time":
+                    time_text,
+
+                "type":
+                    "BP Forecast",
+
+                # New BP Forecast template fields.
+                "sbp":
+                    int(sbp_text),
+
+                "sbp_measurement_time":
+                    time_text,
+
+                "sbp_last_calibration_datetime":
+                    None,
+
+                "dbp":
+                    int(dbp_text),
+
+                "dbp_measurement_time":
+                    time_text,
+
+                "dbp_last_calibration_datetime":
+                    None,
+
+                "recent_calibration_before":
+                    None,
+
+                "recent_calibration_after":
+                    None,
+
+                "recent_calibration_datetime":
+                    None,
+
+                "detail_status":
+                    "Pending"
+            }
+
+            records.append(
+                record
+            )
+
+            print(
+                f"BP Forecast summary found: "
+                f"{time_text} | "
+                f"SBP={sbp_text} | "
+                f"DBP={dbp_text}"
+            )
+
+        except Exception as error:
+            print(
+                "Could not parse BP Forecast "
+                "summary:",
+                error
+            )
+
+    return records
+
+
+def parse_bp_measurement_time(text):
+    """
+    Convert:
+        "21:02  Measurement"
+    to:
+        "21:02"
+    """
+
+    if not text:
+        return None
+
+    text = text.strip()
+
+    match = re.match(
+        r"(\d{1,2}:\d{2})",
+        text
+    )
+
+    if match:
+        return match.group(1)
+
+    return text.replace(
+        "Measurement",
+        ""
+    ).strip()
+
+
+def collect_current_bp_forecast_view(
+    driver,
+    detail
+):
+    """
+    Collect any BP Forecast detail values currently exposed
+    in the Android UI hierarchy.
+    """
+
+    # --------------------------------------------------------
+    # Detail page date
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "pressure_date"
+    )
+
+    if value:
+        detail[
+            "detail_date_display"
+        ] = value.strip()
+
+    # --------------------------------------------------------
+    # SBP
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sbp_value"
+    )
+
+    if value:
+        try:
+            detail["sbp"] = int(
+                value.strip()
+            )
+        except ValueError:
+            detail["sbp"] = value.strip()
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sbp_time"
+    )
+
+    if value:
+        detail[
+            "sbp_measurement_time"
+        ] = parse_bp_measurement_time(
+            value
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sbp_calibration_time"
+    )
+
+    if value:
+        detail[
+            "sbp_last_calibration_datetime"
+        ] = value.strip()
+
+    # --------------------------------------------------------
+    # DBP
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "dbp_value"
+    )
+
+    if value:
+        try:
+            detail["dbp"] = int(
+                value.strip()
+            )
+        except ValueError:
+            detail["dbp"] = value.strip()
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "dbp_time"
+    )
+
+    if value:
+        detail[
+            "dbp_measurement_time"
+        ] = parse_bp_measurement_time(
+            value
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "dbp_calibration_time"
+    )
+
+    if value:
+        detail[
+            "dbp_last_calibration_datetime"
+        ] = value.strip()
+
+    # --------------------------------------------------------
+    # Recent Calibration
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "calibration_before_measuring_value"
+    )
+
+    if value:
+        detail[
+            "recent_calibration_before"
+        ] = value.strip()
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "calibration_after_value"
+    )
+
+    if value:
+        detail[
+            "recent_calibration_after"
+        ] = value.strip()
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "calibration_record_date"
+    )
+
+    if value:
+        detail[
+            "recent_calibration_datetime"
+        ] = value.strip()
+
+
+def extract_bp_forecast_detail(
+    driver,
+    target_date
+):
+    """
+    Extract the new BP forecasts detail page:
+
+        SBP
+            value
+            measurement time
+            last calibration datetime
+
+        DBP
+            value
+            measurement time
+            last calibration datetime
+
+        Recent Calibration
+            before
+            after
+            datetime
+    """
+
+    detail = {
+        "detail_date_display":
+            None,
+
+        "sbp":
+            None,
+
+        "sbp_measurement_time":
+            None,
+
+        "sbp_last_calibration_datetime":
+            None,
+
+        "dbp":
+            None,
+
+        "dbp_measurement_time":
+            None,
+
+        "dbp_last_calibration_datetime":
+            None,
+
+        "recent_calibration_before":
+            None,
+
+        "recent_calibration_after":
+            None,
+
+        "recent_calibration_datetime":
+            None,
+
+        "detail_status":
+            "Pending"
+    }
+
+    max_scrolls = 10
+
+    for scroll_number in range(
+        max_scrolls
+    ):
+        # Read the current viewport before moving.
+        collect_current_bp_forecast_view(
+            driver,
+            detail
+        )
+
+        scroll_views = (
+            driver.find_elements(
+                AppiumBy.CLASS_NAME,
+                "android.widget.ScrollView"
+            )
+        )
+
+        if not scroll_views:
+            break
+
+        scroll_view = scroll_views[0]
+
+        before = driver.page_source
+
+        can_scroll_more = (
+            driver.execute_script(
+                "mobile: scrollGesture",
+                {
+                    "elementId":
+                        scroll_view.id,
+
+                    "direction":
+                        "down",
+
+                    "percent":
+                        0.35
+                }
+            )
+        )
+
+        time.sleep(0.5)
+
+        after = driver.page_source
+
+        if after == before:
+            break
+
+        print(
+            f"BP Forecast detail scroll "
+            f"{scroll_number + 1}; "
+            f"can_scroll_more="
+            f"{can_scroll_more}"
+        )
+
+        # The final gesture can move while returning False.
+        if not can_scroll_more:
+            continue
+
+    # Read the last viewport as well.
+    collect_current_bp_forecast_view(
+        driver,
+        detail
+    )
+
+    required_fields = [
+        "sbp",
+        "sbp_measurement_time",
+        "sbp_last_calibration_datetime",
+        "dbp",
+        "dbp_measurement_time",
+        "dbp_last_calibration_datetime",
+        "recent_calibration_before",
+        "recent_calibration_after",
+        "recent_calibration_datetime"
+    ]
+
+    found_count = sum(
+        1
+        for field in required_fields
+        if detail.get(field) not in {
+            None,
+            ""
+        }
+    )
+
+    if found_count == len(
+        required_fields
+    ):
+        detail[
+            "detail_status"
+        ] = "Extracted"
+
+    elif found_count > 0:
+        detail[
+            "detail_status"
+        ] = "Partial"
+
+    else:
+        detail[
+            "detail_status"
+        ] = "No Data"
+
+    # Validate that the detail page is on the requested date.
+    expected_date_display = (
+        f"{target_date.strftime('%b')} "
+        f"{target_date.day}, "
+        f"{target_date.year}"
+    )
+
+    actual_date_display = detail.get(
+        "detail_date_display"
+    )
+
+    # Normalize optional zero-padding in the day number.
+    # Example:
+    #     "Sep 07, 2026" -> "Sep 7, 2026"
+    def normalize_display_date(value):
+        if not value:
+            return value
+
+        return re.sub(
+            r"\\b0([1-9])(?=,)",
+            r"\\1",
+            value.strip()
+        )
+
+    if (
+        actual_date_display
+        and
+        normalize_display_date(
+            actual_date_display
+        )
+        != normalize_display_date(
+            expected_date_display
+        )
+    ):
+        print(
+            "WARNING: BP Forecast detail date "
+            "does not match target date. "
+            f"Expected {expected_date_display}, "
+            f"found {actual_date_display}."
+        )
+
+        detail[
+            "detail_status"
+        ] = "Date mismatch"
+
+    print(
+        "\nBP Forecast detail extracted:"
+    )
+
+    for key, value in detail.items():
+        print(
+            f"  {key}: {value}"
+        )
+
+    return detail
+
+
+def find_bp_forecast_card(
+    driver,
+    record
+):
+    """
+    Re-find the BP Forecast card after returning from another page.
+
+    Match by:
+        title
+        time
+        SBP
+        DBP
+    """
+
+    items = get_daily_flow_items(
+        driver
+    )
+
+    for item in items:
+        title_elements = item.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "daily_flow_blood_title"
+        )
+
+        if not title_elements:
+            continue
+
+        title_text = (
+            title_elements[0]
+            .text
+            .strip()
+        )
+
+        if (
+            title_text.lower()
+            != "bp forecasts"
+        ):
+            continue
+
+        try:
+            time_text = (
+                item.find_element(
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "daily_flow_blood_time"
+                )
+                .text
+                .strip()
+            )
+
+            sbp_text = (
+                item.find_element(
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "daily_flow_blood_sbp"
+                )
+                .text
+                .strip()
+            )
+
+            dbp_text = (
+                item.find_element(
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "daily_flow_blood_dbp"
+                )
+                .text
+                .strip()
+            )
+
+            if (
+                time_text
+                == record["time"]
+                and
+                str(sbp_text)
+                == str(record["sbp"])
+                and
+                str(dbp_text)
+                == str(record["dbp"])
+            ):
+                return item
+
+        except Exception:
+            continue
+
+    return None
+
+
+def extract_detail_for_bp_record(
+    driver,
+    target_date,
+    record
+):
+    """
+    Open one Daily Flow BP Forecast card, extract the new detail
+    fields, then safely return to Daily Flow.
+    """
+
+    print(
+        f"\nOpening BP Forecast detail: "
+        f"{record['time']}"
+    )
+
+    card = find_bp_forecast_card(
+        driver,
+        record
+    )
+
+    if card is None:
+        record[
+            "detail_status"
+        ] = "Daily Flow card not found"
+
+        print(
+            "WARNING: Could not re-find "
+            "BP Forecast card."
+        )
+
+        return record
+
+    card.click()
+
+    try:
+        WebDriverWait(
+            driver,
+            10
+        ).until(
+            EC.presence_of_element_located(
+                (
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "bar_start_text"
+                )
+            )
+        )
+
+        title = get_optional_text_by_id(
+            driver,
+            "com.circul.zg29:id/"
+            "bar_start_text"
+        )
+
+        if title != "BP forecasts":
+            raise RuntimeError(
+                "BP Forecast card was clicked, "
+                "but BP forecasts detail did not open."
+            )
+
+        print(
+            "BP forecasts detail opened."
+        )
+
+        detail = extract_bp_forecast_detail(
+            driver,
+            target_date
+        )
+
+        record.update(
+            detail
+        )
+
+    except Exception as error:
+        print(
+            "ERROR while extracting "
+            "BP Forecast detail:",
+            error
+        )
+
+        record[
+            "detail_status"
+        ] = (
+            "Detail extraction failed: "
+            f"{type(error).__name__}"
+        )
+
+        safe_time = (
+            record["time"]
+            .replace(":", "-")
+        )
+
+        try:
+            driver.save_screenshot(
+                f"debug_bp_forecast_detail_"
+                f"{target_date.isoformat()}_"
+                f"{safe_time}.png"
+            )
+
+            with open(
+                f"debug_bp_forecast_detail_"
+                f"{target_date.isoformat()}_"
+                f"{safe_time}.xml",
+                "w",
+                encoding="utf-8"
+            ) as file:
+                file.write(
+                    driver.page_source
+                )
+
+        except Exception:
+            pass
+
+    finally:
+        # Only go Back if navigation actually left Daily Flow.
+        if not driver.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "daily_flow_child_rv"
+        ):
+            driver.back()
+
+            time.sleep(2)
+
+            wait_for_daily_flow(
+                driver,
+                timeout=10
+            )
+
+            print(
+                "Returned to Daily Flow "
+                "from BP Forecast detail."
+            )
+
+    return record
+
+
+def enrich_bp_records_with_details(
+    driver,
+    target_date,
+    records,
+    detail_cache
+):
+    """
+    Add BP Forecast detail data to visible Daily Flow records.
+
+    detail_cache prevents reopening the same BP Forecast when
+    consecutive Daily Flow screens overlap.
+    """
+
+    enriched = []
+
+    detail_fields = (
+        "detail_date_display",
+        "sbp",
+        "sbp_measurement_time",
+        "sbp_last_calibration_datetime",
+        "dbp",
+        "dbp_measurement_time",
+        "dbp_last_calibration_datetime",
+        "recent_calibration_before",
+        "recent_calibration_after",
+        "recent_calibration_datetime",
+        "detail_status"
+    )
+
+    for record in records:
+        key = (
+            record["date"],
+            record["time"],
+            record["sbp"],
+            record["dbp"]
+        )
+
+        if key in detail_cache:
+            record.update(
+                detail_cache[key]
+            )
+
+            enriched.append(
+                record
+            )
+
+            continue
+
+        record = extract_detail_for_bp_record(
+            driver,
+            target_date,
+            record
+        )
+
+        if record.get(
+            "detail_status"
+        ) in {
+            "Extracted",
+            "Partial",
+            "Date mismatch"
+        }:
+            detail_cache[key] = {
+                field: record.get(field)
+                for field in detail_fields
+            }
+
+        enriched.append(
+            record
+        )
+
+    return enriched
+
+
+# ============================================================
+# Sleep Summary Extraction
+# Nap + Sleep tracking + Sleep Apnea
+# ============================================================
+
+def get_sleep_card_title(item):
+    """
+    Return one of the supported Daily Flow sleep card titles.
+
+    Primary path:
+        daily_flow_sleep_title resource-id
+
+    Fallback:
+        inspect TextViews inside the clickable card. This makes
+        Sleep Apnea discovery more robust if the app uses a
+        slightly different card layout.
+    """
+
+    title_elements = item.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/"
+        "daily_flow_sleep_title"
+    )
+
+    if title_elements:
+        title = (
+            title_elements[0]
+            .text
+            .strip()
+        )
+
+        if title.lower() in {
+            "nap",
+            "sleep tracking",
+            "sleep apnea"
+        }:
+            return title
+
+    text_elements = item.find_elements(
+        AppiumBy.CLASS_NAME,
+        "android.widget.TextView"
+    )
+
+    for element in text_elements:
+        text = element.text.strip()
+
+        if text.lower() in {
+            "nap",
+            "sleep tracking",
+            "sleep apnea"
+        }:
+            return text
+
+    return None
+
+
+def get_sleep_card_time(item):
+    time_elements = item.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/"
+        "daily_flow_sleep_time"
+    )
+
+    if time_elements:
+        return (
+            time_elements[0]
+            .text
+            .strip()
+        )
+
+    # Conservative fallback: look for a standalone HH:MM value.
+    text_elements = item.find_elements(
+        AppiumBy.CLASS_NAME,
+        "android.widget.TextView"
+    )
+
+    for element in text_elements:
+        text = element.text.strip()
+
+        if re.fullmatch(
+            r"\d{1,2}:\d{2}",
+            text
+        ):
+            return text
+
+    return ""
+
+
+def get_sleep_card_duration(item):
+    duration_elements = item.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/"
+        "daily_flow_sleep_duration"
+    )
+
+    if duration_elements:
+        return (
+            duration_elements[0]
+            .text
+            .strip()
+        )
+
+    return ""
+
+
+def make_empty_sleep_detail_fields():
+    """
+    Shared field set for both normal Sleep tracking and the
+    conditional Sleep Apnea detail page.
+    """
+
+    return {
+        # Top summary / template basics
+        "sdnn":
+            None,
+
+        "odi":
+            None,
+
+        "summary_avg_hr":
+            None,
+
+        "avg_spo2":
+            None,
+
+        # Existing indicators kept internally
+        "skin_temp_change":
+            None,
+
+        "sleep_recovery":
+            None,
+
+        "sdnn_change":
+            None,
+
+        # Sleep Debt / time ranges
+        "sleep_duration_time":
+            None,
+
+        # The current inspected Android hierarchy does not expose
+        # a reliable structured value for "Still Needed Time".
+        "still_needed_time":
+            None,
+
+        "sleep_apnea_time_range":
+            None,
+
+        "nap_time_range":
+            None,
+
+        # Sleep stages
+        "time_asleep":
+            None,
+
+        "sleep_period":
+            None,
+
+        "tracking_time":
+            None,
+
+        "awake_duration":
+            None,
+
+        "awake_percent":
+            None,
+
+        "rem_duration":
+            None,
+
+        "rem_percent":
+            None,
+
+        "light_duration":
+            None,
+
+        "light_percent":
+            None,
+
+        "deep_duration":
+            None,
+
+        "deep_percent":
+            None,
+
+        # SpO2 Trend
+        "spo2_lt95_time":
+            None,
+
+        "spo2_lt90_time":
+            None,
+
+        "spo2_lt85_time":
+            None,
+
+        "spo2_lt80_time":
+            None,
+
+        "spo2_lt70_time":
+            None,
+
+        "spo2_lt60_time":
+            None,
+
+        "spo2_lt95_percent":
+            None,
+
+        "spo2_lt90_percent":
+            None,
+
+        "spo2_lt85_percent":
+            None,
+
+        "spo2_lt80_percent":
+            None,
+
+        "spo2_lt70_percent":
+            None,
+
+        "spo2_lt60_percent":
+            None,
+
+        "spo2_below_90_total_duration":
+            None,
+
+        # ODI Event Statistics
+        "odi_lt95_frequency":
+            None,
+
+        "odi_lt90_frequency":
+            None,
+
+        "odi_lt85_frequency":
+            None,
+
+        "odi_lt80_frequency":
+            None,
+
+        "odi_lt70_frequency":
+            None,
+
+        "odi_lt60_frequency":
+            None,
+
+        "odi_lt95_percent":
+            None,
+
+        "odi_lt90_percent":
+            None,
+
+        "odi_lt85_percent":
+            None,
+
+        "odi_lt80_percent":
+            None,
+
+        "odi_lt70_percent":
+            None,
+
+        "odi_lt60_percent":
+            None,
+
+        "apnea_counts":
+            None,
+
+        # Heart rate
+        "hr_avg":
+            None,
+
+        "hr_max":
+            None,
+
+        "hr_lowest":
+            None,
+
+        # Respiratory rate
+        "resp_avg":
+            None,
+
+        "resp_max":
+            None,
+
+        "resp_lowest":
+            None,
+
+        # Sleep skin temperature
+        "skin_temp_avg":
+            None,
+
+        "skin_temp_max":
+            None,
+
+        "skin_temp_lowest":
+            None,
+
+        "skin_temp_unit":
+            None,
+
+        "detail_status":
+            None
+    }
+
+
+def extract_visible_sleep_records(
+    driver,
+    target_date
+):
+    """
+    Discover visible sleep-related Daily Flow cards.
+
+    Supported types:
+        Nap
+        Sleep tracking
+        Sleep Apnea
+
+    Nap remains summary-only.
+
+    Sleep tracking and Sleep Apnea both open
+    Detail Sleep Information and are enriched later.
+    """
+
+    records = []
+
+    items = get_daily_flow_items(
+        driver
+    )
+
+    for item in items:
+        title = get_sleep_card_title(
+            item
+        )
+
+        if title is None:
+            continue
+
+        try:
+            time_text = get_sleep_card_time(
+                item
+            )
+
+            duration_text = (
+                get_sleep_card_duration(
+                    item
+                )
+            )
+
+            record = {
+                "date":
+                    target_date.isoformat(),
+
+                "time":
+                    time_text,
+
+                "type":
+                    title,
+
+                "duration":
+                    duration_text
+            }
+
+            record.update(
+                make_empty_sleep_detail_fields()
+            )
+
+            if (
+                title.lower()
+                in {
+                    "sleep tracking",
+                    "sleep apnea"
+                }
+            ):
+                record[
+                    "detail_status"
+                ] = "Pending"
+
+            else:
+                record[
+                    "detail_status"
+                ] = "Summary only"
+
+            records.append(
+                record
+            )
+
+            print(
+                f"Sleep item found: "
+                f"{time_text or '(no time)'} | "
+                f"{title} | "
+                f"Duration={duration_text or '(not exposed)'}"
+            )
+
+        except Exception as error:
+            print(
+                f"Could not parse "
+                f"{title} summary:",
+                error
+            )
+
+    return records
+
+# ============================================================
+# Sleep Detail Helpers
+# ============================================================
+
+def get_optional_text_by_id(
+    driver,
+    resource_id
+):
+    """
+    Return the first non-empty text value for a resource-id.
+    """
+
+    elements = driver.find_elements(
+        AppiumBy.ID,
+        resource_id
+    )
+
+    for element in elements:
+        text = element.text.strip()
+
+        if text:
+            return text
+
+    return None
+
+
+def parse_duration_percent(text):
+    """
+    Example:
+        2h15min (24%)
+
+    Return:
+        ("2h15min", 24)
+    """
+
+    if not text:
+        return None, None
+
+    match = re.match(
+        r"(.+?)\s*\((\d+)%\)",
+        text
+    )
+
+    if not match:
+        return text, None
+
+    return (
+        match.group(1).strip(),
+        int(match.group(2))
+    )
+
+
+def parse_sleep_period_text(text):
+    """
+    Example:
+        Sleep period is 6h27min,
+        Tracking time is 9h22min.
+    """
+
+    if not text:
+        return None, None
+
+    match = re.search(
+        r"Sleep period is\s*(.+?),\s*"
+        r"Tracking time is\s*(.+?)\.?$",
+        text
+    )
+
+    if not match:
+        return None, None
+
+    return (
+        match.group(1).strip(),
+        match.group(2).strip()
+    )
+
+
+
+def parse_first_number(text):
+    """
+    Extract the first numeric value from mixed UI text.
+
+    Examples:
+        "49.7ms" -> 49.7
+        "62bpm"  -> 62
+        "95%"    -> 95
+        "54times" -> 54
+    """
+
+    if not text:
+        return None
+
+    match = re.search(
+        r"-?\d+(?:\.\d+)?",
+        text
+    )
+
+    if not match:
+        return None
+
+    number_text = match.group(0)
+
+    if "." in number_text:
+        return float(
+            number_text
+        )
+
+    return int(
+        number_text
+    )
+
+
+def collect_sleep_time_ranges(
+    driver,
+    detail
+):
+    """
+    The detail page uses sleep_child_nap_rv for time-range cards.
+    Each entry exposes:
+        nap_time
+        nap_text_type
+
+    The type may be "Sleep Apnea" or "Nap".
+    """
+
+    containers = driver.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/"
+        "sleep_child_nap_rv"
+    )
+
+    if not containers:
+        return
+
+    apnea_ranges = []
+    nap_ranges = []
+
+    for container in containers:
+        items = container.find_elements(
+            AppiumBy.XPATH,
+            "./*"
+        )
+
+        # Normal case: each recycler child contains one pair.
+        for item in items:
+            time_elements = item.find_elements(
+                AppiumBy.ID,
+                "com.circul.zg29:id/"
+                "nap_time"
+            )
+
+            type_elements = item.find_elements(
+                AppiumBy.ID,
+                "com.circul.zg29:id/"
+                "nap_text_type"
+            )
+
+            if (
+                not time_elements
+                or not type_elements
+            ):
+                continue
+
+            time_range = (
+                time_elements[0]
+                .text
+                .strip()
+            )
+
+            record_type = (
+                type_elements[0]
+                .text
+                .strip()
+                .lower()
+            )
+
+            if (
+                record_type
+                == "sleep apnea"
+                and time_range
+            ):
+                apnea_ranges.append(
+                    time_range
+                )
+
+            elif (
+                record_type
+                == "nap"
+                and time_range
+            ):
+                nap_ranges.append(
+                    time_range
+                )
+
+        # Fallback for a flatter hierarchy.
+        if (
+            not apnea_ranges
+            and not nap_ranges
+        ):
+            time_elements = (
+                container.find_elements(
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "nap_time"
+                )
+            )
+
+            type_elements = (
+                container.find_elements(
+                    AppiumBy.ID,
+                    "com.circul.zg29:id/"
+                    "nap_text_type"
+                )
+            )
+
+            for (
+                time_element,
+                type_element
+            ) in zip(
+                time_elements,
+                type_elements
+            ):
+                time_range = (
+                    time_element
+                    .text
+                    .strip()
+                )
+
+                record_type = (
+                    type_element
+                    .text
+                    .strip()
+                    .lower()
+                )
+
+                if (
+                    record_type
+                    == "sleep apnea"
+                    and time_range
+                ):
+                    apnea_ranges.append(
+                        time_range
+                    )
+
+                elif (
+                    record_type
+                    == "nap"
+                    and time_range
+                ):
+                    nap_ranges.append(
+                        time_range
+                    )
+
+    if apnea_ranges:
+        detail[
+            "sleep_apnea_time_range"
+        ] = "; ".join(
+            dict.fromkeys(
+                apnea_ranges
+            )
+        )
+
+    if nap_ranges:
+        detail[
+            "nap_time_range"
+        ] = "; ".join(
+            dict.fromkeys(
+                nap_ranges
+            )
+        )
+
+
+def _parse_current_android_hierarchy(driver):
+    """
+    Parse the current Appium page source with ElementTree.
+
+    Why this exists:
+    Appium element.find_elements() can sometimes return only
+    part of a compound legend when some child rows are clipped
+    or virtualized. The raw page-source XML contains the rows
+    that Android exposes for the current viewport, so parsing
+    the hierarchy directly is more reliable for the SpO2 Trend
+    and ODI Event Statistics legends.
+    """
+
+    try:
+        return ET.fromstring(
+            driver.page_source
+        )
+    except Exception as error:
+        print(
+            "WARNING: Could not parse current "
+            "Android page source:",
+            error
+        )
+        return None
+
+
+def _find_xml_nodes_by_resource_id(
+    root,
+    resource_id
+):
+    if root is None:
+        return []
+
+    return [
+        node
+        for node in root.iter()
+        if node.attrib.get(
+            "resource-id"
+        ) == resource_id
+    ]
+
+
+def _xml_text_values(node):
+    """
+    Return non-empty text attributes from TextView descendants
+    in hierarchy order.
+    """
+
+    values = []
+
+    for child in node.iter():
+
+        if (
+            child.tag
+            != "android.widget.TextView"
+        ):
+            continue
+
+        value = (
+            child.attrib
+            .get(
+                "text",
+                ""
+            )
+            .strip()
+        )
+
+        if value:
+            values.append(
+                value
+            )
+
+    return values
+
+
+def collect_spo2_trend_values(
+    driver,
+    detail
+):
+    """
+    Parse every structured row exposed under SpO2 Trend.
+
+    Example XML row:
+        <95% | 7h48min | 70.3%
+
+    Thresholds supported by the requested template:
+        <95, <90, <85, <80, <70, <60
+
+    Important:
+    The CIRCUL app may omit conditional rows that do not apply.
+    Such rows remain None/blank rather than being invented as 0.
+    """
+
+    root = (
+        _parse_current_android_hierarchy(
+            driver
+        )
+    )
+
+    legend_id = (
+        "com.circul.zg29:id/"
+        "ll_spo2_duration_legend"
+    )
+
+    containers = (
+        _find_xml_nodes_by_resource_id(
+            root,
+            legend_id
+        )
+    )
+
+    for container in containers:
+
+        # Each direct child is one threshold row.
+        for row in list(
+            container
+        ):
+
+            values = (
+                _xml_text_values(
+                    row
+                )
+            )
+
+            if len(values) < 3:
+                continue
+
+            threshold_match = re.search(
+                r"<\s*(95|90|85|80|70|60)\s*%",
+                values[0]
+            )
+
+            if not threshold_match:
+                continue
+
+            threshold = (
+                threshold_match
+                .group(1)
+            )
+
+            time_value = (
+                values[1]
+                .strip()
+            )
+
+            percent_value = (
+                parse_first_number(
+                    values[2]
+                )
+            )
+
+            if time_value:
+                detail[
+                    f"spo2_lt{threshold}_time"
+                ] = time_value
+
+            if (
+                percent_value
+                is not None
+            ):
+                detail[
+                    f"spo2_lt{threshold}_percent"
+                ] = percent_value
+
+    # --------------------------------------------------------
+    # Total duration below 90%
+    # --------------------------------------------------------
+
+    total_duration = None
+
+    total_id = (
+        "com.circul.zg29:id/"
+        "sleep_odi_o2_all_time"
+    )
+
+    total_nodes = (
+        _find_xml_nodes_by_resource_id(
+            root,
+            total_id
+        )
+    )
+
+    for node in total_nodes:
+        value = (
+            node.attrib
+            .get(
+                "text",
+                ""
+            )
+            .strip()
+        )
+
+        if value:
+            total_duration = value
+            break
+
+    # Fallback to Appium ID lookup in case the XML parser
+    # did not see the node in this viewport.
+    if not total_duration:
+        total_duration = (
+            get_optional_text_by_id(
+                driver,
+                total_id
+            )
+        )
+
+    if total_duration:
+
+        detail[
+            "spo2_below_90_total_duration"
+        ] = total_duration
+
+        # The template has both "<90% Time" and the explicitly
+        # labeled "Total duration of blood oxygen less than 90%".
+        # When the <90% legend row is not exposed reliably but
+        # the explicit total-duration value is exposed, use that
+        # equivalent duration as a safe fallback.
+        if (
+            detail.get(
+                "spo2_lt90_time"
+            )
+            is None
+        ):
+            detail[
+                "spo2_lt90_time"
+            ] = total_duration
+
+
+def collect_odi_event_values(
+    driver,
+    detail
+):
+    """
+    Parse every structured ODI Event Statistics row.
+
+    Example XML row:
+        SpO2 <95% | Frequency 70 | 45.75%
+
+    Thresholds supported:
+        <95, <90, <85, <80, <70, <60
+
+    Rows not exposed by CIRCUL remain blank.
+    """
+
+    root = (
+        _parse_current_android_hierarchy(
+            driver
+        )
+    )
+
+    legend_id = (
+        "com.circul.zg29:id/"
+        "ll_odi_event_legend"
+    )
+
+    containers = (
+        _find_xml_nodes_by_resource_id(
+            root,
+            legend_id
+        )
+    )
+
+    for container in containers:
+
+        for row in list(
+            container
+        ):
+
+            values = (
+                _xml_text_values(
+                    row
+                )
+            )
+
+            if len(values) < 3:
+                continue
+
+            threshold_match = re.search(
+                r"<\s*(95|90|85|80|70|60)\s*%",
+                values[0]
+            )
+
+            if not threshold_match:
+                continue
+
+            threshold = (
+                threshold_match
+                .group(1)
+            )
+
+            frequency = (
+                parse_first_number(
+                    values[1]
+                )
+            )
+
+            percent = (
+                parse_first_number(
+                    values[2]
+                )
+            )
+
+            if (
+                frequency
+                is not None
+            ):
+                detail[
+                    f"odi_lt{threshold}_frequency"
+                ] = frequency
+
+            if percent is not None:
+                detail[
+                    f"odi_lt{threshold}_percent"
+                ] = percent
+
+    # --------------------------------------------------------
+    # Apnea counts
+    # --------------------------------------------------------
+
+    apnea_count = None
+
+    apnea_id = (
+        "com.circul.zg29:id/"
+        "sleep_odi_apnea_count"
+    )
+
+    apnea_nodes = (
+        _find_xml_nodes_by_resource_id(
+            root,
+            apnea_id
+        )
+    )
+
+    for node in apnea_nodes:
+        value = (
+            node.attrib
+            .get(
+                "text",
+                ""
+            )
+            .strip()
+        )
+
+        if value:
+            apnea_count = (
+                parse_first_number(
+                    value
+                )
+            )
+            break
+
+    if apnea_count is None:
+
+        apnea_count_text = (
+            get_optional_text_by_id(
+                driver,
+                apnea_id
+            )
+        )
+
+        if apnea_count_text:
+            apnea_count = (
+                parse_first_number(
+                    apnea_count_text
+                )
+            )
+
+    if apnea_count is not None:
+        detail[
+            "apnea_counts"
+        ] = apnea_count
+
+
+
+def collect_sleep_debt_values(
+    driver,
+    detail
+):
+    """
+    Structured value currently exposed under the Sleep Debt
+    recommendation section.
+
+    The inspected hierarchy exposes "Sleep duration" through
+    insight_sleep_duration.
+
+    "Still Needed Time" appears in the requested spreadsheet
+    template, but the inspected custom sleep_child_track view
+    does not expose a reliable text value, so it remains blank.
+    """
+
+    sleep_duration = (
+        get_optional_text_by_id(
+            driver,
+            "com.circul.zg29:id/"
+            "insight_sleep_duration"
+        )
+    )
+
+    if sleep_duration:
+        detail[
+            "sleep_duration_time"
+        ] = sleep_duration
+
+
+def collect_norm_indicator_values(
+    driver,
+    detail
+):
+    """
+    Collect structured indicator cards such as:
+
+        Skin Temperature -> -6.8°F
+        Sleep recovery    -> 94.9
+        SDNN              -> +17.5ms
+
+    These items share the same title/value resource IDs.
+    """
+
+    containers = driver.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/"
+        "sleep_child_norm_rv"
+    )
+
+    if not containers:
+        return
+
+    container = containers[0]
+
+    items = container.find_elements(
+        AppiumBy.XPATH,
+        './*'
+    )
+
+    for item in items:
+        title_elements = item.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "item_norm_title_text"
+        )
+
+        value_elements = item.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "item_norm_title_value"
+        )
+
+        if (
+            not title_elements
+            or not value_elements
+        ):
+            continue
+
+        title = (
+            title_elements[0]
+            .text
+            .strip()
+            .lower()
+        )
+
+        value = (
+            value_elements[0]
+            .text
+            .strip()
+        )
+
+        if not value:
+            continue
+
+        if title == "skin temperature":
+            detail[
+                "skin_temp_change"
+            ] = value
+
+        elif title == "sleep recovery":
+            detail[
+                "sleep_recovery"
+            ] = value
+
+        elif title == "sdnn":
+            detail[
+                "sdnn_change"
+            ] = value
+
+
+def collect_sleep_stage_values(
+    driver,
+    detail
+):
+    stage_containers = driver.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/"
+        "state_detail"
+    )
+
+    if not stage_containers:
+        return
+
+    container = stage_containers[0]
+
+    titles = container.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/"
+        "tv_title"
+    )
+
+    messages = container.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/"
+        "tv_message"
+    )
+
+    for (
+        title_element,
+        message_element
+    ) in zip(
+        titles,
+        messages
+    ):
+        title = (
+            title_element
+            .text
+            .strip()
+            .replace(":", "")
+            .lower()
+        )
+
+        message = (
+            message_element
+            .text
+            .strip()
+        )
+
+        (
+            duration,
+            percent
+        ) = parse_duration_percent(
+            message
+        )
+
+        if title == "awake":
+            detail[
+                "awake_duration"
+            ] = duration
+
+            detail[
+                "awake_percent"
+            ] = percent
+
+        elif title == "rem":
+            detail[
+                "rem_duration"
+            ] = duration
+
+            detail[
+                "rem_percent"
+            ] = percent
+
+        elif title == "light":
+            detail[
+                "light_duration"
+            ] = duration
+
+            detail[
+                "light_percent"
+            ] = percent
+
+        elif title == "deep":
+            detail[
+                "deep_duration"
+            ] = duration
+
+            detail[
+                "deep_percent"
+            ] = percent
+
+
+def collect_current_sleep_detail_view(
+    driver,
+    detail
+):
+    """
+    Collect any Sleep tracking / Sleep Apnea detail fields
+    currently present in the Android UI hierarchy.
+    """
+
+    # --------------------------------------------------------
+    # Top summary: normal Sleep tracking
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sleep_dial_left_hrv_sdnn"
+    )
+
+    if value:
+        detail["sdnn"] = (
+            parse_first_number(
+                value
+            )
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sleep_dial_left_avg_hr"
+    )
+
+    if value:
+        detail[
+            "summary_avg_hr"
+        ] = parse_first_number(
+            value
+        )
+
+    # --------------------------------------------------------
+    # Top summary: conditional Sleep Apnea page
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sleep_apnea_dial_left_hrv_sdnn"
+    )
+
+    if value:
+        detail["sdnn"] = (
+            parse_first_number(
+                value
+            )
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sleep_apnea_dial_left_avg_hr"
+    )
+
+    if value:
+        detail[
+            "summary_avg_hr"
+        ] = parse_first_number(
+            value
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sleep_apnea_dial_right_odi"
+    )
+
+    if value:
+        detail[
+            "odi"
+        ] = parse_first_number(
+            value
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sleep_apnea_dial_right_avg_o2"
+    )
+
+    if value:
+        detail[
+            "avg_spo2"
+        ] = parse_first_number(
+            value
+        )
+
+    # Fallback: Blood oxygen statistics also exposes Avg SpO2.
+    if (
+        detail.get(
+            "avg_spo2"
+        )
+        is None
+    ):
+        value = get_optional_text_by_id(
+            driver,
+            "com.circul.zg29:id/"
+            "tv_spo2_avg"
+        )
+
+        if value:
+            detail[
+                "avg_spo2"
+            ] = parse_first_number(
+                value
+            )
+
+    # --------------------------------------------------------
+    # Indicator cards
+    # --------------------------------------------------------
+
+    collect_norm_indicator_values(
+        driver,
+        detail
+    )
+
+    # --------------------------------------------------------
+    # Sleep Debt / session ranges
+    # --------------------------------------------------------
+
+    collect_sleep_debt_values(
+        driver,
+        detail
+    )
+
+    collect_sleep_time_ranges(
+        driver,
+        detail
+    )
+
+    # --------------------------------------------------------
+    # Sleep stages summary
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sleep_child_stages_eff_time"
+    )
+
+    if value:
+        detail[
+            "time_asleep"
+        ] = value
+
+    period_text = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "sleep_child_stages_two_time"
+    )
+
+    if period_text:
+        (
+            sleep_period,
+            tracking_time
+        ) = parse_sleep_period_text(
+            period_text
+        )
+
+        if sleep_period:
+            detail[
+                "sleep_period"
+            ] = sleep_period
+
+        if tracking_time:
+            detail[
+                "tracking_time"
+            ] = tracking_time
+
+    # --------------------------------------------------------
+    # Awake / REM / Light / Deep
+    # --------------------------------------------------------
+
+    collect_sleep_stage_values(
+        driver,
+        detail
+    )
+
+    # --------------------------------------------------------
+    # Conditional SpO2 / ODI sections
+    # --------------------------------------------------------
+
+    collect_spo2_trend_values(
+        driver,
+        detail
+    )
+
+    collect_odi_event_values(
+        driver,
+        detail
+    )
+
+    # --------------------------------------------------------
+    # Heart Rate
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_pr_ave"
+    )
+
+    if value:
+        detail["hr_avg"] = (
+            parse_first_number(
+                value
+            )
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_pr_max"
+    )
+
+    if value:
+        detail["hr_max"] = (
+            parse_first_number(
+                value
+            )
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_pr_min"
+    )
+
+    if value:
+        detail[
+            "hr_lowest"
+        ] = parse_first_number(
+            value
+        )
+
+    # --------------------------------------------------------
+    # Respiratory Rate
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_breath_ave"
+    )
+
+    if value:
+        detail["resp_avg"] = (
+            parse_first_number(
+                value
+            )
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_breath_max"
+    )
+
+    if value:
+        detail["resp_max"] = (
+            parse_first_number(
+                value
+            )
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_breath_min"
+    )
+
+    if value:
+        detail[
+            "resp_lowest"
+        ] = parse_first_number(
+            value
+        )
+
+    # --------------------------------------------------------
+    # Sleep Skin Temperature
+    # --------------------------------------------------------
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_sleep_detail_temp_avg"
+    )
+
+    if value:
+        detail[
+            "skin_temp_avg"
+        ] = parse_first_number(
+            value
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_sleep_detail_temp_max"
+    )
+
+    if value:
+        detail[
+            "skin_temp_max"
+        ] = parse_first_number(
+            value
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_sleep_detail_temp_min"
+    )
+
+    if value:
+        detail[
+            "skin_temp_lowest"
+        ] = parse_first_number(
+            value
+        )
+
+    value = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "tv_sleep_detail_temp_avg_unit"
+    )
+
+    if value:
+        detail[
+            "skin_temp_unit"
+        ] = value
+
+# ============================================================
+# Formal Sleep Detail Extraction
+# ============================================================
+
+def extract_sleep_detail(driver):
+    """
+    Extract structured data from either:
+        - normal Sleep tracking detail
+        - conditional Sleep Apnea detail
+
+    The same Detail Sleep Information page and sleep_nested
+    ScrollView are used, but Sleep Apnea exposes additional
+    SpO2/ODI fields.
+    """
+
+    detail = make_empty_sleep_detail_fields()
+
+    detail[
+        "detail_status"
+    ] = "Extracted"
+
+    # Sleep Apnea detail is longer than normal Sleep tracking.
+    max_scrolls = 20
+
+    for scroll_number in range(
+        max_scrolls
+    ):
+        collect_current_sleep_detail_view(
+            driver,
+            detail
+        )
+
+        scroll_views = driver.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "sleep_nested"
+        )
+
+        if not scroll_views:
+            detail[
+                "detail_status"
+            ] = (
+                "Detail scroll view not found"
+            )
+
+            break
+
+        scroll_view = scroll_views[0]
+
+        before = driver.page_source
+
+        can_scroll_more = (
+            driver.execute_script(
+                "mobile: scrollGesture",
+                {
+                    "elementId":
+                        scroll_view.id,
+
+                    "direction":
+                        "down",
+
+                    "percent":
+                        0.30
+                }
+            )
+        )
+
+        time.sleep(0.6)
+
+        after = driver.page_source
+
+        if after == before:
+            break
+
+        print(
+            f"Sleep detail scroll "
+            f"{scroll_number + 1}; "
+            f"can_scroll_more="
+            f"{can_scroll_more}"
+        )
+
+        # The last successful movement can return False.
+        # Continue so the final viewport is collected.
+        if not can_scroll_more:
+            continue
+
+    collect_current_sleep_detail_view(
+        driver,
+        detail
+    )
+
+    print("\nSleep detail extracted:")
+
+    for key, value in detail.items():
+        print(
+            f"  {key}: {value}"
+        )
+
+    return detail
+
+# ============================================================
+# Find a Specific Sleep Card Again
+# ============================================================
+
+def find_sleep_card(
+    driver,
+    record
+):
+    """
+    Re-find a Daily Flow sleep card after returning from detail.
+
+    Matching priority:
+        Type
+        Time when available
+        Duration when available
+    """
+
+    items = get_daily_flow_items(
+        driver
+    )
+
+    for item in items:
+        title_text = get_sleep_card_title(
+            item
+        )
+
+        if title_text is None:
+            continue
+
+        if (
+            title_text.lower()
+            != record["type"].lower()
+        ):
+            continue
+
+        time_text = get_sleep_card_time(
+            item
+        )
+
+        duration_text = (
+            get_sleep_card_duration(
+                item
+            )
+        )
+
+        if (
+            record.get("time")
+            and time_text
+            and time_text
+            != record["time"]
+        ):
+            continue
+
+        if (
+            record.get("duration")
+            and duration_text
+            and duration_text
+            != record["duration"]
+        ):
+            continue
+
+        return item
+
+    return None
+
+
+# ============================================================
+# Open One Sleep Detail + Extract + Back
+# ============================================================
+
+def extract_detail_for_sleep_record(
+    driver,
+    target_date,
+    record
+):
+    """
+    Sleep tracking and Sleep Apnea both open
+    Detail Sleep Information.
+
+    Nap remains summary-only.
+    """
+
+    record_type = (
+        record["type"]
+        .lower()
+    )
+
+    if record_type not in {
+        "sleep tracking",
+        "sleep apnea"
+    }:
+        record[
+            "detail_status"
+        ] = "Summary only"
+
+        return record
+
+    print(
+        f"\nOpening "
+        f"{record['type']} detail: "
+        f"{record.get('time') or '(no time)'}"
+    )
+
+    card = find_sleep_card(
+        driver,
+        record
+    )
+
+    if card is None:
+        record[
+            "detail_status"
+        ] = "Daily Flow card not found"
+
+        print(
+            "WARNING: Could not re-find "
+            f"{record['type']} card."
+        )
+
+        return record
+
+    card.click()
+
+    try:
+        WebDriverWait(
+            driver,
+            10
+        ).until(
+            EC.presence_of_element_located(
+                (
+                    AppiumBy.ANDROID_UIAUTOMATOR,
+                    'new UiSelector().text('
+                    '"Detail Sleep Information")'
+                )
+            )
+        )
+
+    except Exception:
+        print(
+            "WARNING: Detail Sleep Information "
+            "did not open."
+        )
+
+        record[
+            "detail_status"
+        ] = "Detail page not opened"
+
+        if not driver.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "daily_flow_child_rv"
+        ):
+            driver.back()
+            time.sleep(2)
+
+        return record
+
+    print(
+        "Detail Sleep Information opened."
+    )
+
+    try:
+        detail = extract_sleep_detail(
+            driver
+        )
+
+        record.update(
+            detail
+        )
+
+    except Exception as error:
+        print(
+            "ERROR while extracting "
+            f"{record['type']} detail:",
+            error
+        )
+
+        record[
+            "detail_status"
+        ] = (
+            "Detail extraction failed: "
+            f"{type(error).__name__}"
+        )
+
+        safe_time = (
+            record.get(
+                "time",
+                "unknown"
+            )
+            .replace(":", "-")
+        )
+
+        safe_type = (
+            record["type"]
+            .replace(" ", "_")
+        )
+
+        try:
+            driver.save_screenshot(
+                f"debug_sleep_detail_"
+                f"{target_date.isoformat()}_"
+                f"{safe_time}_"
+                f"{safe_type}.png"
+            )
+
+            with open(
+                f"debug_sleep_detail_"
+                f"{target_date.isoformat()}_"
+                f"{safe_time}_"
+                f"{safe_type}.xml",
+                "w",
+                encoding="utf-8"
+            ) as file:
+                file.write(
+                    driver.page_source
+                )
+
+        except Exception:
+            pass
+
+    finally:
+        driver.back()
+
+        time.sleep(2)
+
+        wait_for_daily_flow(
+            driver,
+            timeout=10
+        )
+
+        print(
+            "Returned to Daily Flow."
+        )
+
+    return record
+
+
+# ============================================================
+# Enrich Visible Sleep Records
+# ============================================================
+
+def enrich_sleep_records_with_details(
+    driver,
+    target_date,
+    records,
+    detail_cache
+):
+    """
+    Enrich Sleep tracking and Sleep Apnea records.
+
+    Nap remains summary-only.
+
+    detail_cache prevents duplicate openings when Daily Flow
+    viewports overlap during scrolling.
+    """
+
+    enriched = []
+
+    for record in records:
+        key = (
+            record["date"],
+            record.get("time"),
+            record["type"],
+            record.get("duration")
+        )
+
+        if (
+            record["type"].lower()
+            == "nap"
+        ):
+            record[
+                "detail_status"
+            ] = "Summary only"
+
+            enriched.append(
+                record
+            )
+
+            continue
+
+        if key in detail_cache:
+            record.update(
+                detail_cache[key]
+            )
+
+            enriched.append(
+                record
+            )
+
+            continue
+
+        record = extract_detail_for_sleep_record(
+            driver,
+            target_date,
+            record
+        )
+
+        if (
+            record.get(
+                "detail_status"
+            )
+            == "Extracted"
+        ):
+            detail_cache[key] = {
+                field: value
+                for field, value
+                in record.items()
+                if field not in {
+                    "date",
+                    "time",
+                    "type",
+                    "duration"
+                }
+            }
+
+        enriched.append(
+            record
+        )
+
+    return enriched
+
+# ============================================================
+# Daily Flow Screen Signature
+# ============================================================
+
+def get_daily_flow_signature(driver):
+    """
+    Used to determine whether a Daily Flow scroll
+    actually changed the viewport.
+    """
+
+    items = get_daily_flow_items(
+        driver
+    )
+
+    signature = []
+
+    for item in items:
+        try:
+            texts = item.find_elements(
+                AppiumBy.CLASS_NAME,
+                "android.widget.TextView"
+            )
+
+            visible_texts = tuple(
+                text.text.strip()
+                for text in texts
+                if text.text.strip()
+            )
+
+            rect = item.rect
+
+            signature.append(
+                (
+                    visible_texts,
+                    rect["y"],
+                    rect["height"]
+                )
+            )
+
+        except Exception:
+            continue
+
+    return tuple(signature)
+
+
+# ============================================================
+# Scroll Daily Flow
+# ============================================================
+
+def scroll_daily_flow_once(driver):
+    """
+    Scroll toward older/lower Daily Flow records.
+
+    Return:
+        True  -> viewport changed
+        False -> bottom reached
+    """
+
+    recycler_elements = (
+        driver.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "daily_flow_child_rv"
+        )
+    )
+
+    if not recycler_elements:
+        return False
+
+    recycler = recycler_elements[0]
+
+    before = get_daily_flow_signature(
+        driver
+    )
+
+    can_scroll_more = (
+        driver.execute_script(
+            "mobile: scrollGesture",
+            {
+                "elementId":
+                    recycler.id,
+
+                "direction":
+                    "down",
+
+                "percent":
+                    0.75
+            }
+        )
+    )
+
+    time.sleep(0.8)
+
+    after = get_daily_flow_signature(
+        driver
+    )
+
+    # The gesture can move to the final screen while returning False.
+    if after != before:
+        print(
+            "Daily Flow viewport changed. "
+            f"Can scroll more after move: "
+            f"{can_scroll_more}"
+        )
+
+        return True
+
+    print(
+        "scrollGesture produced no "
+        "visible change. Trying "
+        "swipe fallback..."
+    )
+
+    recycler_elements = (
+        driver.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "daily_flow_child_rv"
+        )
+    )
+
+    if not recycler_elements:
+        return False
+
+    recycler = recycler_elements[0]
+
+    driver.execute_script(
+        "mobile: swipeGesture",
+        {
+            "elementId":
+                recycler.id,
+
+            "direction":
+                "up",
+
+            "percent":
+                0.70
+        }
+    )
+
+    time.sleep(0.8)
+
+    after_fallback = (
+        get_daily_flow_signature(
+            driver
+        )
+    )
+
+    if after_fallback != after:
+        print(
+            "Swipe fallback moved "
+            "Daily Flow."
+        )
+
+        return True
+
+    print(
+        "Daily Flow did not move. "
+        "Bottom reached."
+    )
+
+    return False
+
+
+# ============================================================
+# Extract All Target Records for One Date
+# ============================================================
+
+def extract_all_daily_records(
+    driver,
+    target_date
+):
+    """
+    Each Daily Flow screen:
+        1. Discover BP Forecast summaries
+        2. Open each BP Forecast detail and extract template fields
+        3. Extract Nap / Sleep tracking summaries
+        4. For Sleep tracking, open detail and extract fields
+        5. Return to Daily Flow
+        6. Deduplicate
+        7. Scroll
+    """
+
+    all_bp_records = {}
+    all_sleep_records = {}
+
+    bp_detail_cache = {}
+    sleep_detail_cache = {}
+
+    max_screens = 100
+
+    for screen_number in range(
+        1,
+        max_screens + 1
+    ):
+        print("\n" + "=" * 60)
+
+        print(
+            f"{target_date.isoformat()} "
+            f"- Daily Flow screen "
+            f"{screen_number}"
+        )
+
+        print("=" * 60)
+
+        # ----------------------------------------------------
+        # BP Forecast summary + detail
+        # ----------------------------------------------------
+
+        visible_bp_records = (
+            extract_visible_bp_records(
+                driver,
+                target_date
+            )
+        )
+
+        visible_bp_records = (
+            enrich_bp_records_with_details(
+                driver,
+                target_date,
+                visible_bp_records,
+                bp_detail_cache
+            )
+        )
+
+        # ----------------------------------------------------
+        # Sleep summary
+        # ----------------------------------------------------
+
+        visible_sleep_records = (
+            extract_visible_sleep_records(
+                driver,
+                target_date
+            )
+        )
+
+        # ----------------------------------------------------
+        # Sleep tracking detail
+        # ----------------------------------------------------
+
+        visible_sleep_records = (
+            enrich_sleep_records_with_details(
+                driver,
+                target_date,
+                visible_sleep_records,
+                sleep_detail_cache
+            )
+        )
+
+        # ----------------------------------------------------
+        # Deduplicate BP Forecast
+        # ----------------------------------------------------
+
+        before_bp_count = len(
+            all_bp_records
+        )
+
+        for record in visible_bp_records:
+            key = (
+                record["date"],
+                record["time"],
+                record["sbp"],
+                record["dbp"]
+            )
+
+            existing = (
+                all_bp_records
+                .get(key)
+            )
+
+            if existing is None:
+                all_bp_records[
+                    key
+                ] = record
+
+            elif (
+                existing.get(
+                    "detail_status"
+                )
+                not in {
+                    "Extracted",
+                    "Partial"
+                }
+                and
+                record.get(
+                    "detail_status"
+                )
+                in {
+                    "Extracted",
+                    "Partial"
+                }
+            ):
+                all_bp_records[
+                    key
+                ] = record
+
+        after_bp_count = len(
+            all_bp_records
+        )
+
+        new_bp_count = (
+            after_bp_count
+            - before_bp_count
+        )
+
+        # ----------------------------------------------------
+        # Deduplicate Sleep
+        # ----------------------------------------------------
+
+        before_sleep_count = len(
+            all_sleep_records
+        )
+
+        for record in visible_sleep_records:
+            key = (
+                record["date"],
+                record["time"],
+                record["type"],
+                record["duration"]
+            )
+
+            existing = (
+                all_sleep_records
+                .get(key)
+            )
+
+            # Prefer the version with successfully extracted detail.
+            if existing is None:
+                all_sleep_records[
+                    key
+                ] = record
+
+            elif (
+                existing.get(
+                    "detail_status"
+                )
+                != "Extracted"
+                and
+                record.get(
+                    "detail_status"
+                )
+                == "Extracted"
+            ):
+                all_sleep_records[
+                    key
+                ] = record
+
+        after_sleep_count = len(
+            all_sleep_records
+        )
+
+        new_sleep_count = (
+            after_sleep_count
+            - before_sleep_count
+        )
+
+        print(
+            f"New BP Forecast records on screen: "
+            f"{new_bp_count}"
+        )
+
+        print(
+            f"Total unique BP Forecast records: "
+            f"{after_bp_count}"
+        )
+
+        print(
+            f"New sleep records on screen: "
+            f"{new_sleep_count}"
+        )
+
+        print(
+            f"Total unique sleep records: "
+            f"{after_sleep_count}"
+        )
+
+        # ----------------------------------------------------
+        # Scroll Daily Flow
+        # ----------------------------------------------------
+
+        moved = scroll_daily_flow_once(
+            driver
+        )
+
+        if not moved:
+            break
+
+    else:
+        print(
+            "WARNING: max_screens reached."
+        )
+
+    bp_records = list(
+        all_bp_records.values()
+    )
+
+    sleep_records = list(
+        all_sleep_records.values()
+    )
+
+    bp_records.sort(
+        key=lambda record:
+            record.get(
+                "time",
+                ""
+            )
+    )
+
+    sleep_records.sort(
+        key=lambda record:
+            record["time"]
+    )
+
+    return (
+        bp_records,
+        sleep_records
+    )
+
+
+# ============================================================
+# Batch Deduplication
+# ============================================================
+
+def deduplicate_bp_records(records):
+    unique = {}
+
+    for record in records:
+        key = (
+            record["date"],
+            record.get("time"),
+            record.get("sbp"),
+            record.get("dbp")
+        )
+
+        existing = unique.get(
+            key
+        )
+
+        if existing is None:
+            unique[key] = record
+
+        elif (
+            existing.get(
+                "detail_status"
+            )
+            not in {
+                "Extracted",
+                "Partial"
+            }
+            and
+            record.get(
+                "detail_status"
+            )
+            in {
+                "Extracted",
+                "Partial"
+            }
+        ):
+            unique[key] = record
+
+    return list(
+        unique.values()
+    )
+
+
+def deduplicate_sleep_records(records):
+    unique = {}
+
+    for record in records:
+        key = (
+            record["date"],
+            record["time"],
+            record["type"],
+            record["duration"]
+        )
+
+        existing = unique.get(
+            key
+        )
+
+        if existing is None:
+            unique[key] = record
+
+        elif (
+            existing.get(
+                "detail_status"
+            )
+            != "Extracted"
+            and
+            record.get(
+                "detail_status"
+            )
+            == "Extracted"
+        ):
+            unique[key] = record
+
+    return list(
+        unique.values()
+    )
+
+
+# ============================================================
+# Counts
+# ============================================================
+
+def count_day_records(
+    bp_records,
+    sleep_records
+):
+    forecast_count = sum(
+        1
+        for record in bp_records
+        if record.get(
+            "type"
+        ) == "BP Forecast"
+    )
+
+    nap_count = sum(
+        1
+        for record in sleep_records
+        if (
+            record.get(
+                "type",
+                ""
+            )
+            .lower()
+            == "nap"
+        )
+    )
+
+    sleep_tracking_count = sum(
+        1
+        for record in sleep_records
+        if (
+            record.get(
+                "type",
+                ""
+            )
+            .lower()
+            == "sleep tracking"
+        )
+    )
+
+    sleep_apnea_count = sum(
+        1
+        for record in sleep_records
+        if (
+            record.get(
+                "type",
+                ""
+            )
+            .lower()
+            == "sleep apnea"
+        )
+    )
+
+    sleep_detail_count = sum(
+        1
+        for record in sleep_records
+        if (
+            record.get(
+                "detail_status"
+            )
+            == "Extracted"
+        )
+    )
+
+    return {
+        "forecast":
+            forecast_count,
+
+        # Kept at zero for compatibility with older defaults.
+        "calibration":
+            0,
+
+        "nap":
+            nap_count,
+
+        "sleep_tracking":
+            sleep_tracking_count,
+
+        "sleep_apnea":
+            sleep_apnea_count,
+
+        "sleep_detail":
+            sleep_detail_count
+    }
+
+
+# ============================================================
+# Terminal Output
+# ============================================================
+
+def print_day_results(
+    target_date,
+    bp_records,
+    sleep_records
+):
+    print("\n")
+    print("=" * 70)
+
+    print(
+        f"DAILY EXTRACTION RESULTS "
+        f"- {target_date.isoformat()}"
+    )
+
+    print("=" * 70)
+
+    print("\nBP Forecast Records:")
+
+    if not bp_records:
+        print(
+            "No BP Forecast records found."
+        )
+
+    else:
+        for record in bp_records:
+            print(
+                f"{record['date']}  "
+                f"BP Forecast  "
+                f"SBP={record.get('sbp')} "
+                f"@ {record.get('sbp_measurement_time')}  "
+                f"DBP={record.get('dbp')} "
+                f"@ {record.get('dbp_measurement_time')}  "
+                f"Recent Calibration="
+                f"{record.get('recent_calibration_before')} "
+                f"-> "
+                f"{record.get('recent_calibration_after')} "
+                f"@ "
+                f"{record.get('recent_calibration_datetime')}  "
+                f"Detail={record.get('detail_status')}"
+            )
+
+    print("\nSleep Records:")
+
+    if not sleep_records:
+        print(
+            "No Nap, Sleep tracking, or "
+            "Sleep Apnea records found."
+        )
+
+    else:
+        for record in sleep_records:
+            print(
+                f"{record['date']}  "
+                f"{record.get('time') or ''}  "
+                f"{record['type']}  "
+                f"Duration="
+                f"{record.get('duration') or ''}  "
+                f"Detail="
+                f"{record.get('detail_status')}"
+            )
+
+            if (
+                record.get(
+                    "type",
+                    ""
+                )
+                .lower()
+                == "sleep apnea"
+                and
+                record.get(
+                    "detail_status"
+                )
+                == "Extracted"
+            ):
+                print(
+                    f"    ODI={record.get('odi')}  "
+                    f"Avg SpO2={record.get('avg_spo2')}  "
+                    f"Apnea counts="
+                    f"{record.get('apnea_counts')}"
+                )
+
+    counts = count_day_records(
+        bp_records,
+        sleep_records
+    )
+
+    print("\n" + "-" * 70)
+
+    print(
+        f"BP Forecasts: "
+        f"{counts['forecast']}"
+    )
+
+    print(
+        f"Naps: "
+        f"{counts['nap']}"
+    )
+
+    print(
+        f"Sleep tracking records: "
+        f"{counts['sleep_tracking']}"
+    )
+
+    print(
+        f"Sleep Apnea records: "
+        f"{counts['sleep_apnea']}"
+    )
+
+    print(
+        f"Sleep details extracted: "
+        f"{counts['sleep_detail']}"
+    )
+
+# ============================================================
+# HRV Home / Detail Navigation
+# ============================================================
+
+def open_home(driver):
+    """
+    Return to the CIRCUL Home tab after the Daily Flow phase.
+    """
+
+    home_tab_id = (
+        "com.circul.zg29:id/"
+        "tab_main_linear"
+    )
+
+    max_back_attempts = 5
+
+    for attempt in range(
+        max_back_attempts + 1
+    ):
+        home_tabs = driver.find_elements(
+            AppiumBy.ID,
+            home_tab_id
+        )
+
+        if home_tabs:
+            home_tabs[0].click()
+
+            WebDriverWait(
+                driver,
+                10
+            ).until(
+                EC.presence_of_element_located(
+                    (
+                        AppiumBy.ID,
+                        "com.circul.zg29:id/"
+                        "home_name"
+                    )
+                )
+            )
+
+            print("Home opened.")
+
+            time.sleep(2)
+
+            return
+
+        if attempt < max_back_attempts:
+            driver.back()
+            time.sleep(1)
+
+    raise RuntimeError(
+        "Could not navigate to Home."
+    )
+
+
+def open_hrv_detail(driver):
+    """
+    Open the HRV card from Home.
+
+    Primary locator:
+        over_hrv_sdnn_diff -> nearest clickable card
+
+    Fallback:
+        visible text HRV -> nearest clickable card
+    """
+
+    print(
+        "\nOpening HRV module from Home..."
+    )
+
+    # --------------------------------------------------------
+    # Primary: stable HRV value resource-id.
+    # --------------------------------------------------------
+
+    cards = driver.find_elements(
+        AppiumBy.XPATH,
+        '//*[@resource-id="'
+        'com.circul.zg29:id/'
+        'over_hrv_sdnn_diff"]'
+        '/ancestor::android.widget.FrameLayout'
+        '[@clickable="true"][1]'
+    )
+
+    # --------------------------------------------------------
+    # If Home remembers a lower scroll position, try to bring
+    # the HRV title into view.
+    # --------------------------------------------------------
+
+    if not cards:
+        try:
+            driver.find_element(
+                AppiumBy.ANDROID_UIAUTOMATOR,
+                'new UiScrollable('
+                'new UiSelector().scrollable(true))'
+                '.scrollIntoView('
+                'new UiSelector().text("HRV"))'
+            )
+
+            time.sleep(1)
+
+        except Exception:
+            pass
+
+        cards = driver.find_elements(
+            AppiumBy.XPATH,
+            '//*[@text="HRV"]'
+            '/ancestor::android.widget.FrameLayout'
+            '[@clickable="true"][1]'
+        )
+
+    if not cards:
+        raise RuntimeError(
+            "Could not locate the HRV card on Home."
+        )
+
+    cards[0].click()
+
+    WebDriverWait(
+        driver,
+        10
+    ).until(
+        EC.presence_of_element_located(
+            (
+                AppiumBy.ID,
+                "com.circul.zg29:id/"
+                "bar_start_text"
+            )
+        )
+    )
+
+    title = get_optional_text_by_id(
+        driver,
+        "com.circul.zg29:id/"
+        "bar_start_text"
+    )
+
+    if (
+        title
+        != "Detail HRV Information"
+    ):
+        raise RuntimeError(
+            "HRV card was clicked, but "
+            "Detail HRV Information did not open."
+        )
+
+    print(
+        "Detail HRV Information opened."
+    )
+
+    time.sleep(2)
+
+
+def return_to_home_from_hrv(driver):
+    """
+    Return from Detail HRV Information to Home.
+    """
+
+    back_buttons = driver.find_elements(
+        AppiumBy.ID,
+        "com.circul.zg29:id/bar_back"
+    )
+
+    if back_buttons:
+        back_buttons[0].click()
+    else:
+        driver.back()
+
+    WebDriverWait(
+        driver,
+        10
+    ).until(
+        EC.presence_of_element_located(
+            (
+                AppiumBy.ID,
+                "com.circul.zg29:id/"
+                "home_name"
+            )
+        )
+    )
+
+    print(
+        "Returned to Home from HRV."
+    )
+
+    time.sleep(1)
+
+
+# ============================================================
+# HRV Extraction Helpers
+# ============================================================
+
+def empty_hrv_record(
+    target_date,
+    status="No Data"
+):
+    return {
+        "date":
+            target_date.isoformat(),
+
+        "analyze_heartbeat_count":
+            None,
+
+        "average_heart_rate":
+            None,
+
+        "maximum_rr_interval":
+            None,
+
+        "slowest_heart_rate":
+            None,
+
+        "fastest_heart_rate":
+            None,
+
+        "sdnn":
+            None,
+
+        "sdann":
+            None,
+
+        "rmssd":
+            None,
+
+        "nn50":
+            None,
+
+        "pnn50":
+            None,
+
+        "triangle_idx":
+            None,
+
+        "hfp":
+            None,
+
+        "lfp":
+            None,
+
+        "lf_hf":
+            None,
+
+        "status":
+            status
+    }
+
+
+def parse_number_if_possible(value):
+    """
+    Convert simple numeric text to int/float for cleaner Excel.
+
+    Examples:
+        "5212"   -> 5212
+        "47.6"   -> 47.6
+        None     -> None
+    """
+
+    if value is None:
+        return None
+
+    value = value.strip()
+
+    if not value:
+        return None
+
+    if re.fullmatch(
+        r"-?\d+",
+        value
+    ):
+        return int(value)
+
+    if re.fullmatch(
+        r"-?\d+\.\d+",
+        value
+    ):
+        return float(value)
+
+    return value
+
+
+def collect_current_hrv_view(
+    driver,
+    record
+):
+    """
+    Collect any HRV values currently exposed in the
+    Android hierarchy.
+    """
+
+    field_to_id = {
+        "analyze_heartbeat_count":
+            "tv_hrv_detail_ahb_count",
+
+        "average_heart_rate":
+            "tv_hrv_detail_ahr_count",
+
+        "maximum_rr_interval":
+            "tv_hrv_detail_mrri_count",
+
+        "slowest_heart_rate":
+            "tv_hrv_detail_shr_count",
+
+        "fastest_heart_rate":
+            "tv_hrv_detail_fhr_count",
+
+        "sdnn":
+            "tv_hrv_detail_sdnn",
+
+        "sdann":
+            "tv_hrv_detail_sdann",
+
+        "rmssd":
+            "tv_hrv_detail_rmssd",
+
+        "nn50":
+            "tv_hrv_detail_nn50",
+
+        "pnn50":
+            "tv_hrv_detail_pnn50",
+
+        # The app resource-id contains this typo.
+        "triangle_idx":
+            "tv_hrv_detail_trangleidx",
+
+        "hfp":
+            "tv_hrv_detail_hfp",
+
+        "lfp":
+            "tv_hrv_detail_lfp",
+
+        # The app calls this value vlfp internally,
+        # while the UI label is LF/HF.
+        "lf_hf":
+            "tv_hrv_detail_vlfp"
+    }
+
+    for (
+        field,
+        short_id
+    ) in field_to_id.items():
+        value = get_optional_text_by_id(
+            driver,
+            "com.circul.zg29:id/"
+            + short_id
+        )
+
+        if value is not None:
+            record[
+                field
+            ] = parse_number_if_possible(
+                value
+            )
+
+
+def scroll_hrv_to_top(driver):
+    """
+    Reset the HRV ScrollView to the top before reading a date.
+    """
+
+    max_attempts = 10
+
+    for _ in range(
+        max_attempts
+    ):
+        scroll_views = driver.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "sleep_hrv_nested"
+        )
+
+        if not scroll_views:
+            return
+
+        scroll_view = scroll_views[0]
+
+        before = driver.page_source
+
+        driver.execute_script(
+            "mobile: scrollGesture",
+            {
+                "elementId":
+                    scroll_view.id,
+
+                "direction":
+                    "up",
+
+                "percent":
+                    0.80
+            }
+        )
+
+        time.sleep(0.35)
+
+        after = driver.page_source
+
+        if after == before:
+            break
+
+
+def extract_hrv_current_date(
+    driver,
+    target_date
+):
+    """
+    Extract all structured HRV values for the currently
+    selected HRV date.
+    """
+
+    print(
+        f"\nExtracting HRV data for "
+        f"{target_date.isoformat()}..."
+    )
+
+    record = empty_hrv_record(
+        target_date,
+        status="Pending"
+    )
+
+    scroll_hrv_to_top(
+        driver
+    )
+
+    max_scrolls = 10
+
+    for scroll_number in range(
+        max_scrolls
+    ):
+        collect_current_hrv_view(
+            driver,
+            record
+        )
+
+        scroll_views = driver.find_elements(
+            AppiumBy.ID,
+            "com.circul.zg29:id/"
+            "sleep_hrv_nested"
+        )
+
+        if not scroll_views:
+            break
+
+        scroll_view = scroll_views[0]
+
+        before = driver.page_source
+
+        can_scroll_more = (
+            driver.execute_script(
+                "mobile: scrollGesture",
+                {
+                    "elementId":
+                        scroll_view.id,
+
+                    "direction":
+                        "down",
+
+                    "percent":
+                        0.50
+                }
+            )
+        )
+
+        time.sleep(0.45)
+
+        after = driver.page_source
+
+        if after == before:
+            break
+
+        print(
+            f"HRV detail scroll "
+            f"{scroll_number + 1}; "
+            f"can_scroll_more="
+            f"{can_scroll_more}"
+        )
+
+        # The final gesture may move while returning False.
+        if not can_scroll_more:
+            continue
+
+    # Read the final viewport too.
+    collect_current_hrv_view(
+        driver,
+        record
+    )
+
+    metric_fields = [
+        "analyze_heartbeat_count",
+        "average_heart_rate",
+        "maximum_rr_interval",
+        "slowest_heart_rate",
+        "fastest_heart_rate",
+        "sdnn",
+        "sdann",
+        "rmssd",
+        "nn50",
+        "pnn50",
+        "triangle_idx",
+        "hfp",
+        "lfp",
+        "lf_hf"
+    ]
+
+    found_count = sum(
+        1
+        for field in metric_fields
+        if record.get(field) is not None
+    )
+
+    if found_count == len(
+        metric_fields
+    ):
+        record[
+            "status"
+        ] = "Extracted"
+
+    elif found_count > 0:
+        record[
+            "status"
+        ] = "Partial"
+
+    else:
+        no_data_messages = driver.find_elements(
+            AppiumBy.XPATH,
+            '//*[contains('
+            '@text,'
+            '"No valid data"'
+            ')]'
+        )
+
+        if no_data_messages:
+            record[
+                "status"
+            ] = "No Data"
+        else:
+            record[
+                "status"
+            ] = "No Data"
+
+    print(
+        f"HRV status: "
+        f"{record['status']}"
+    )
+
+    if record[
+        "status"
+    ] != "No Data":
+        print(
+            f"  Analyze heart beat count: "
+            f"{record['analyze_heartbeat_count']}"
+        )
+        print(
+            f"  Average heart rate: "
+            f"{record['average_heart_rate']}"
+        )
+        print(
+            f"  Maximum RR interval: "
+            f"{record['maximum_rr_interval']}"
+        )
+        print(
+            f"  Slowest heart rate: "
+            f"{record['slowest_heart_rate']}"
+        )
+        print(
+            f"  Fastest heart rate: "
+            f"{record['fastest_heart_rate']}"
+        )
+        print(
+            f"  SDNN: "
+            f"{record['sdnn']}"
+        )
+        print(
+            f"  SDANN: "
+            f"{record['sdann']}"
+        )
+        print(
+            f"  RMSSD: "
+            f"{record['rmssd']}"
+        )
+        print(
+            f"  NN50: "
+            f"{record['nn50']}"
+        )
+        print(
+            f"  PNN50: "
+            f"{record['pnn50']}"
+        )
+        print(
+            f"  TriangleIdx: "
+            f"{record['triangle_idx']}"
+        )
+        print(
+            f"  HFP: "
+            f"{record['hfp']}"
+        )
+        print(
+            f"  LFP: "
+            f"{record['lfp']}"
+        )
+        print(
+            f"  LF/HF: "
+            f"{record['lf_hf']}"
+        )
+
+    return record
+
+
+def extract_all_hrv_records(
+    driver,
+    wait
+):
+    """
+    HRV phase.
+
+    This runs AFTER the BP + Sleep Daily Flow workflow:
+        Home
+        -> HRV
+        -> select each date
+        -> extract HRV
+        -> return Home
+    """
+
+    records = []
+
+    print("\n")
+    print("#" * 70)
+    print(
+        "STARTING HRV EXTRACTION PHASE"
+    )
+    print("#" * 70)
+
+    open_home(
+        driver
+    )
+
+    open_hrv_detail(
+        driver
+    )
+
+    try:
+        for target_date in date_range(
+            START_DATE,
+            END_DATE
+        ):
+            print("\n" + "=" * 60)
+
+            print(
+                f"PROCESSING HRV DATE: "
+                f"{target_date.isoformat()}"
+            )
+
+            print("=" * 60)
+
+            open_calendar(
+                driver,
+                wait
+            )
+
+            select_date(
+                driver,
+                wait,
+                target_date
+            )
+
+            # Give the HRV detail values time to refresh.
+            time.sleep(1.5)
+
+            record = extract_hrv_current_date(
+                driver,
+                target_date
+            )
+
+            records.append(
+                record
+            )
+
+    finally:
+        # Return to Home even if one HRV date fails.
+        try:
+            return_to_home_from_hrv(
+                driver
+            )
+
+        except Exception as error:
+            print(
+                "WARNING: Could not return "
+                "to Home from HRV:",
+                error
+            )
+
+    return records
+
+
+def build_hrv_error_records(
+    error
+):
+    """
+    If the entire HRV phase fails, preserve BP/Sleep output
+    and write one HRV error row per requested date.
+    """
+
+    records = []
+
+    status = (
+        "HRV phase failed: "
+        f"{type(error).__name__}"
+    )
+
+    for target_date in date_range(
+        START_DATE,
+        END_DATE
+    ):
+        records.append(
+            empty_hrv_record(
+                target_date,
+                status=status
+            )
+        )
+
+    return records
+
+
+# ============================================================
+# Build One Sleep Template Row Per Date
+# ============================================================
+
+SLEEP_TEMPLATE_FIELDS = [
+    "date",
+
+    # Basic metrics
+    "sdnn",
+    "odi",
+    "summary_avg_hr",
+    "avg_spo2",
+
+    # Sleep Debt
+    "sleep_duration_time",
+    "still_needed_time",
+
+    # Time Ranges
+    "sleep_apnea_time_range",
+    "nap_time_range",
+
+    # Sleep Stages
+    "time_asleep",
+    "awake_duration",
+    "rem_duration",
+    "light_duration",
+    "deep_duration",
+    "awake_percent",
+    "rem_percent",
+    "light_percent",
+    "deep_percent",
+
+    # SpO2 Trend
+    "spo2_lt95_time",
+    "spo2_lt90_time",
+    "spo2_lt85_time",
+    "spo2_lt80_time",
+    "spo2_lt70_time",
+    "spo2_lt60_time",
+    "spo2_lt95_percent",
+    "spo2_lt90_percent",
+    "spo2_lt85_percent",
+    "spo2_lt80_percent",
+    "spo2_lt70_percent",
+    "spo2_lt60_percent",
+    "spo2_below_90_total_duration",
+
+    # ODI Event Statistics
+    "odi_lt95_frequency",
+    "odi_lt90_frequency",
+    "odi_lt85_frequency",
+    "odi_lt80_frequency",
+    "odi_lt70_frequency",
+    "odi_lt60_frequency",
+    "odi_lt95_percent",
+    "odi_lt90_percent",
+    "odi_lt85_percent",
+    "odi_lt80_percent",
+    "odi_lt70_percent",
+    "odi_lt60_percent",
+    "apnea_counts",
+
+    # Heart rate
+    "hr_avg",
+    "hr_max",
+    "hr_lowest",
+
+    # Respiratory rate
+    "resp_avg",
+    "resp_max",
+    "resp_lowest",
+
+    # Sleep skin temperature
+    "skin_temp_avg",
+    "skin_temp_max",
+    "skin_temp_lowest"
+]
+
+
+def has_value(value):
+    return (
+        value is not None
+        and value != ""
+    )
+
+
+def combine_unique_text_values(
+    records,
+    field
+):
+    values = []
+
+    for record in records:
+        value = record.get(
+            field
+        )
+
+        if not has_value(
+            value
+        ):
+            continue
+
+        text_value = str(
+            value
+        )
+
+        for part in (
+            text_value.split(";")
+        ):
+            part = part.strip()
+
+            if (
+                part
+                and part not in values
+            ):
+                values.append(
+                    part
+                )
+
+    if not values:
+        return None
+
+    return "; ".join(
+        values
+    )
+
+
+
+# ============================================================
+# Conversion Layer for Priority 2
+# ============================================================
+# IMPORTANT:
+#   Extraction records are NOT modified here.
+#   Original output is built first and kept unchanged.
+#   Converted output is built from a deep copy and transformed only
+#   immediately before Excel export.
+# ============================================================
+
+
+def parse_numeric_value(value):
+    """
+    Return a numeric int/float from a value that may contain a unit.
+
+    Examples:
+        77.3ms  -> 77.3
+        59bpm   -> 59
+        94%     -> 94
+        96.7°F  -> 96.7
+        153times -> 153
+
+    This helper is used ONLY on fields that are known to be measurements.
+    It is never applied to dates, clock times, or time ranges.
+    """
+
+    if value is None or value == "":
+        return None
+
+    if isinstance(value, bool):
+        return int(value)
+
+    if isinstance(value, (int, float)):
+        return value
+
+    text = str(value).strip().replace(",", "")
+
+    match = re.search(
+        r"[-+]?\d+(?:\.\d+)?",
+        text
+    )
+
+    if not match:
+        return None
+
+    number_text = match.group(0)
+
+    try:
+        number = float(number_text)
+    except ValueError:
+        return None
+
+    if number.is_integer():
+        return int(number)
+
+    return number
+
+
+def duration_to_minutes(value):
+    """
+    Convert a duration to numeric total minutes.
+
+    Supported examples:
+        7h22min       -> 442
+        7 hr 22 min   -> 442
+        15min         -> 15
+        32min39s      -> 32.65
+        1h42min12s    -> 102.2
+
+    The returned value is NUMERIC ONLY: no "min" suffix.
+
+    This function is called only for known duration fields, so clock
+    times and ranges such as 21:54-08:59 are never passed into it.
+    """
+
+    if value is None or value == "":
+        return None
+
+    if isinstance(value, bool):
+        return int(value)
+
+    if isinstance(value, (int, float)):
+        # If the value is already numeric, treat it as minutes.
+        return value
+
+    text = str(value).strip().lower()
+
+    # A plain numeric string is already minutes.
+    if re.fullmatch(r"[-+]?\d+(?:\.\d+)?", text):
+        return parse_numeric_value(text)
+
+    hour_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|hr|h)",
+        text
+    )
+
+    minute_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|min|m)(?!s)",
+        text
+    )
+
+    second_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|sec|s)",
+        text
+    )
+
+    if not any((hour_match, minute_match, second_match)):
+        return None
+
+    hours = (
+        float(hour_match.group(1))
+        if hour_match
+        else 0.0
+    )
+
+    minutes = (
+        float(minute_match.group(1))
+        if minute_match
+        else 0.0
+    )
+
+    seconds = (
+        float(second_match.group(1))
+        if second_match
+        else 0.0
+    )
+
+    total_minutes = (
+        hours * 60.0
+        + minutes
+        + seconds / 60.0
+    )
+
+    total_minutes = round(
+        total_minutes,
+        2
+    )
+
+    if float(total_minutes).is_integer():
+        return int(total_minutes)
+
+    return total_minutes
+
+
+def parse_bp_pair(value):
+    """
+    Convert a BP pair such as "95/57" into two numeric values.
+
+    Returns:
+        (95, 57)
+
+    If a pair cannot be parsed, returns:
+        (None, None)
+    """
+
+    if value is None or value == "":
+        return None, None
+
+    text = str(value).strip()
+
+    match = re.search(
+        r"([-+]?\d+(?:\.\d+)?)"
+        r"\s*/\s*"
+        r"([-+]?\d+(?:\.\d+)?)",
+        text
+    )
+
+    if not match:
+        return None, None
+
+    return (
+        parse_numeric_value(match.group(1)),
+        parse_numeric_value(match.group(2))
+    )
+
+
+def convert_sleep_rows_for_analysis(rows):
+    """
+    Return a converted deep copy of daily Sleep rows.
+
+    - Durations become numeric total minutes.
+    - Measurement values become numeric only.
+    - Date and clock-time ranges remain unchanged.
+    - The input rows are never modified.
+    """
+
+    converted = copy.deepcopy(rows)
+
+    duration_fields = {
+        "sleep_duration_time",
+        "still_needed_time",
+        "time_asleep",
+        "awake_duration",
+        "rem_duration",
+        "light_duration",
+        "deep_duration",
+        "spo2_lt95_time",
+        "spo2_lt90_time",
+        "spo2_lt85_time",
+        "spo2_lt80_time",
+        "spo2_lt70_time",
+        "spo2_lt60_time",
+        "spo2_below_90_total_duration"
+    }
+
+    text_fields = {
+        "date",
+        "sleep_apnea_time_range",
+        "nap_time_range"
+    }
+
+    for row in converted:
+        for field in SLEEP_TEMPLATE_FIELDS:
+            value = row.get(field)
+
+            if field in text_fields:
+                # Preserve dates / exact clock-time ranges.
+                continue
+
+            if field in duration_fields:
+                row[field] = duration_to_minutes(
+                    value
+                )
+
+            else:
+                row[field] = parse_numeric_value(
+                    value
+                )
+
+    return converted
+
+
+def build_converted_bp_records(bp_export_records):
+    """
+    Build the analysis-ready BP dataset without modifying Original.
+
+    SBP/DBP become numeric values with units in headers.
+    Recent Calibration pairs are split into numeric SBP/DBP columns so
+    the Converted sheet does not contain values such as "95/57".
+    """
+
+    converted = []
+
+    for record in copy.deepcopy(
+        bp_export_records
+    ):
+        before_sbp, before_dbp = parse_bp_pair(
+            record.get(
+                "recent_calibration_before"
+            )
+        )
+
+        after_sbp, after_dbp = parse_bp_pair(
+            record.get(
+                "recent_calibration_after"
+            )
+        )
+
+        converted.append(
+            {
+                "date":
+                    record.get("date"),
+
+                "sbp":
+                    parse_numeric_value(
+                        record.get("sbp")
+                    ),
+
+                "sbp_measurement_time":
+                    record.get(
+                        "sbp_measurement_time"
+                    ),
+
+                "sbp_last_calibration_datetime":
+                    record.get(
+                        "sbp_last_calibration_datetime"
+                    ),
+
+                "dbp":
+                    parse_numeric_value(
+                        record.get("dbp")
+                    ),
+
+                "dbp_measurement_time":
+                    record.get(
+                        "dbp_measurement_time"
+                    ),
+
+                "dbp_last_calibration_datetime":
+                    record.get(
+                        "dbp_last_calibration_datetime"
+                    ),
+
+                "before_sbp":
+                    before_sbp,
+
+                "before_dbp":
+                    before_dbp,
+
+                "after_sbp":
+                    after_sbp,
+
+                "after_dbp":
+                    after_dbp,
+
+                "recent_calibration_datetime":
+                    record.get(
+                        "recent_calibration_datetime"
+                    )
+            }
+        )
+
+    return converted
+
+
+def build_converted_hrv_records(all_hrv_records):
+    """
+    Return a converted deep copy of HRV records.
+
+    All measurement fields are numeric only. Date remains unchanged.
+    """
+
+    converted = copy.deepcopy(
+        all_hrv_records
+    )
+
+    for record in converted:
+        for field in (
+            "analyze_heartbeat_count",
+            "average_heart_rate",
+            "maximum_rr_interval",
+            "slowest_heart_rate",
+            "fastest_heart_rate",
+            "sdnn",
+            "sdann",
+            "rmssd",
+            "nn50",
+            "pnn50",
+            "triangle_idx",
+            "hfp",
+            "lfp",
+            "lf_hf"
+        ):
+            record[field] = parse_numeric_value(
+                record.get(field)
+            )
+
+    return converted
+
+
+def build_daily_sleep_export_records(
+    all_sleep_records
+):
+    """
+    Convert session-level extraction records into the requested
+    spreadsheet shape: one row per date.
+
+    Priority for core metrics:
+        Sleep Apnea
+        Sleep tracking
+        Nap
+
+    This lets a conditional Sleep Apnea detail page contribute
+    the extra ODI/SpO2 fields while normal dates continue to use
+    the existing Sleep tracking values.
+    """
+
+    records_by_date = {}
+
+    for record in all_sleep_records:
+        records_by_date.setdefault(
+            record["date"],
+            []
+        ).append(
+            record
+        )
+
+    rows = []
+
+    for target_date in date_range(
+        START_DATE,
+        END_DATE
+    ):
+        date_text = (
+            target_date.isoformat()
+        )
+
+        records = (
+            records_by_date.get(
+                date_text,
+                []
+            )
+        )
+
+        priority = {
+            "sleep apnea": 0,
+            "sleep tracking": 1,
+            "nap": 2
+        }
+
+        ordered_records = sorted(
+            records,
+            key=lambda record:
+                priority.get(
+                    record.get(
+                        "type",
+                        ""
+                    ).lower(),
+                    99
+                )
+        )
+
+        row = {
+            field: None
+            for field in SLEEP_TEMPLATE_FIELDS
+        }
+
+        row[
+            "date"
+        ] = date_text
+
+        for field in (
+            field
+            for field in SLEEP_TEMPLATE_FIELDS
+            if field
+            not in {
+                "date",
+                "sleep_apnea_time_range",
+                "nap_time_range"
+            }
+        ):
+            for record in ordered_records:
+                value = record.get(
+                    field
+                )
+
+                if has_value(
+                    value
+                ):
+                    row[
+                        field
+                    ] = value
+
+                    break
+
+        # Time ranges can come from any detail page on the day.
+        row[
+            "sleep_apnea_time_range"
+        ] = combine_unique_text_values(
+            ordered_records,
+            "sleep_apnea_time_range"
+        )
+
+        row[
+            "nap_time_range"
+        ] = combine_unique_text_values(
+            ordered_records,
+            "nap_time_range"
+        )
+
+        rows.append(
+            row
+        )
+
+    return rows
+
+
+# ============================================================
+# Excel Export - Priority 2 Two-Tab Structure
+# ============================================================
+
+
+def _style_section(
+    worksheet,
+    title_row,
+    header_row,
+    data_end_row,
+    max_col,
+    title
+):
+    """Apply consistent formatting to one BP/Sleep/HRV section."""
+
+    title_fill = PatternFill(
+        fill_type="solid",
+        fgColor="D9EAF7"
+    )
+
+    header_fill = PatternFill(
+        fill_type="solid",
+        fgColor="5B9BD5"
+    )
+
+    title_font = Font(
+        color="000000",
+        bold=True,
+        size=13
+    )
+
+    header_font = Font(
+        color="FFFFFF",
+        bold=True,
+        size=11
+    )
+
+    thin_side = Side(
+        style="thin",
+        color="B7B7B7"
+    )
+
+    border = Border(
+        top=thin_side,
+        bottom=thin_side,
+        left=thin_side,
+        right=thin_side
+    )
+
+    # Section title.
+    if max_col > 1:
+        worksheet.merge_cells(
+            start_row=title_row,
+            start_column=1,
+            end_row=title_row,
+            end_column=max_col
+        )
+
+    title_cell = worksheet.cell(
+        row=title_row,
+        column=1
+    )
+
+    title_cell.value = title
+    title_cell.fill = title_fill
+    title_cell.font = title_font
+    title_cell.alignment = Alignment(
+        horizontal="left",
+        vertical="center"
+    )
+
+    worksheet.row_dimensions[
+        title_row
+    ].height = 24
+
+    # Column headers.
+    for cell in worksheet[
+        header_row
+    ][:max_col]:
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(
+            horizontal="center",
+            vertical="center",
+            wrap_text=True
+        )
+        cell.border = border
+
+    worksheet.row_dimensions[
+        header_row
+    ].height = 52
+
+    # Body cells.
+    if data_end_row >= header_row + 1:
+        for row in worksheet.iter_rows(
+            min_row=header_row + 1,
+            max_row=data_end_row,
+            min_col=1,
+            max_col=max_col
+        ):
+            for cell in row:
+                cell.border = border
+                cell.alignment = Alignment(
+                    vertical="center",
+                    wrap_text=False
+                )
+
+
+def _write_dataframe_section(
+    writer,
+    sheet_name,
+    startrow,
+    section_title,
+    dataframe
+):
+    """
+    Write one dataframe into Original or Converted.
+
+    startrow is zero-based, matching pandas.to_excel(startrow=...).
+    Returns the zero-based row at which the next section can start.
+    """
+
+    # Row startrow is reserved for the section title.
+    dataframe.to_excel(
+        writer,
+        sheet_name=sheet_name,
+        index=False,
+        startrow=startrow + 1
+    )
+
+    worksheet = writer.book[
+        sheet_name
+    ]
+
+    title_row = startrow + 1
+    header_row = startrow + 2
+    max_col = max(
+        len(dataframe.columns),
+        1
+    )
+
+    data_end_row = (
+        header_row
+        + len(dataframe)
+    )
+
+    _style_section(
+        worksheet,
+        title_row,
+        header_row,
+        data_end_row,
+        max_col,
+        section_title
+    )
+
+    # One blank row between sections.
+    return (
+        startrow
+        + len(dataframe)
+        + 3
+    )
+
+
+def _autofit_two_tab_workbook(workbook):
+    """Readable but bounded column widths for Original/Converted."""
+
+    for worksheet in workbook.worksheets:
+        worksheet.freeze_panes = "A3"
+
+        for (
+            column_index,
+            column_cells
+        ) in enumerate(
+            worksheet.columns,
+            start=1
+        ):
+            max_length = 0
+
+            for cell in column_cells:
+                if cell.value is None:
+                    continue
+
+                max_length = max(
+                    max_length,
+                    len(str(cell.value))
+                )
+
+            column_letter = get_column_letter(
+                column_index
+            )
+
+            worksheet.column_dimensions[
+                column_letter
+            ].width = min(
+                max(max_length + 2, 10),
+                28
+            )
+
+
+def export_to_excel(
+    all_bp_records,
+    all_sleep_records,
+    all_hrv_records,
+    daily_counts
+):
+    """
+    Priority 2 implementation.
+
+    The extraction is run once. This function then creates exactly two
+    Excel worksheets:
+
+        Original  - values before the conversion layer
+        Converted - analysis-ready copy with units in headers and
+                    numeric measurement/duration cells
+
+    BP, Sleep, and HRV are kept as separate sections inside each tab.
+    """
+
+    # ========================================================
+    # 1. Build ORIGINAL datasets without conversion
+    # ========================================================
+
+    # ------------------------------
+    # BP Original
+    # ------------------------------
+
+    bp_fields = [
+        "date",
+        "sbp",
+        "sbp_measurement_time",
+        "sbp_last_calibration_datetime",
+        "dbp",
+        "dbp_measurement_time",
+        "dbp_last_calibration_datetime",
+        "recent_calibration_before",
+        "recent_calibration_after",
+        "recent_calibration_datetime"
+    ]
+
+    bp_export_records = copy.deepcopy(
+        all_bp_records
+    )
+
+    for target_date in date_range(
+        START_DATE,
+        END_DATE
+    ):
+        date_text = target_date.isoformat()
+
+        counts = daily_counts.get(
+            date_text,
+            {
+                "forecast": 0,
+                "calibration": 0,
+                "nap": 0,
+                "sleep_tracking": 0,
+                "sleep_apnea": 0,
+                "sleep_detail": 0,
+                "hrv": 0
+            }
+        )
+
+        if counts["forecast"] == 0:
+            empty_record = {
+                field: ""
+                for field in bp_fields
+            }
+
+            empty_record["date"] = date_text
+
+            bp_export_records.append(
+                empty_record
+            )
+
+    bp_original_df = pd.DataFrame(
+        bp_export_records,
+        columns=bp_fields
+    )
+
+    if not bp_original_df.empty:
+        bp_original_df = bp_original_df.sort_values(
+            by=[
+                "date",
+                "sbp_measurement_time"
+            ]
+        )
+
+    bp_original_df = bp_original_df.rename(
+        columns={
+            "date":
+                "Date",
+
+            "sbp":
+                "SBP mmHg",
+
+            "sbp_measurement_time":
+                "Measurement Time",
+
+            "sbp_last_calibration_datetime":
+                "Last calibration Date time",
+
+            "dbp":
+                "DBP mmHg",
+
+            "dbp_measurement_time":
+                "Measurement Time",
+
+            "dbp_last_calibration_datetime":
+                "Last calibration Date time",
+
+            "recent_calibration_before":
+                "Before",
+
+            "recent_calibration_after":
+                "After",
+
+            "recent_calibration_datetime":
+                "Date Time"
+        }
+    )
+
+    # ------------------------------
+    # Sleep Original
+    # ------------------------------
+
+    sleep_original_records = (
+        build_daily_sleep_export_records(
+            all_sleep_records
+        )
+    )
+
+    sleep_original_df = pd.DataFrame(
+        sleep_original_records,
+        columns=SLEEP_TEMPLATE_FIELDS
+    )
+
+    if not sleep_original_df.empty:
+        sleep_original_df = (
+            sleep_original_df.sort_values(
+                by=["date"]
+            )
+        )
+
+    sleep_original_rename = {
+        "date":
+            "Date",
+
+        "sdnn":
+            "SDNN",
+
+        "odi":
+            "ODI",
+
+        "summary_avg_hr":
+            "Avg HR",
+
+        "avg_spo2":
+            "Avg SpO2",
+
+        "sleep_duration_time":
+            "Sleep Duration Time",
+
+        "still_needed_time":
+            "Still Needed Time",
+
+        "sleep_apnea_time_range":
+            "Sleep Apnea Time Range",
+
+        "nap_time_range":
+            "Nap Time Range",
+
+        "time_asleep":
+            "Time asleep",
+
+        "awake_duration":
+            "Awake Time",
+
+        "rem_duration":
+            "REM Time",
+
+        "light_duration":
+            "Light Time",
+
+        "deep_duration":
+            "Deep Time",
+
+        "awake_percent":
+            "Awake Percent",
+
+        "rem_percent":
+            "REM Percent",
+
+        "light_percent":
+            "Light Percent",
+
+        "deep_percent":
+            "Deep Percent",
+
+        "spo2_lt95_time":
+            "<95% Time",
+
+        "spo2_lt90_time":
+            "<90% Time",
+
+        "spo2_lt85_time":
+            "<85% Time",
+
+        "spo2_lt80_time":
+            "<80% Time",
+
+        "spo2_lt70_time":
+            "<70% Time",
+
+        "spo2_lt60_time":
+            "<60% Time",
+
+        "spo2_lt95_percent":
+            "<95% Percent",
+
+        "spo2_lt90_percent":
+            "<90% Percent",
+
+        "spo2_lt85_percent":
+            "<85% Percent",
+
+        "spo2_lt80_percent":
+            "<80% Percent",
+
+        "spo2_lt70_percent":
+            "<70% Percent",
+
+        "spo2_lt60_percent":
+            "<60% Percent",
+
+        "spo2_below_90_total_duration":
+            (
+                "Total duration of blood oxygen "
+                "less than 90%"
+            ),
+
+        "odi_lt95_frequency":
+            "SpO2 <95% Frequency",
+
+        "odi_lt90_frequency":
+            "SpO2 <90% Frequency",
+
+        "odi_lt85_frequency":
+            "SpO2 <85% Frequency",
+
+        "odi_lt80_frequency":
+            "SpO2 <80% Frequency",
+
+        "odi_lt70_frequency":
+            "SpO2 <70% Frequency",
+
+        "odi_lt60_frequency":
+            "SpO2 <60% Frequency",
+
+        "odi_lt95_percent":
+            "SpO2 <95% Percent",
+
+        "odi_lt90_percent":
+            "SpO2 <90% Percent",
+
+        "odi_lt85_percent":
+            "SpO2 <85% Percent",
+
+        "odi_lt80_percent":
+            "SpO2 <80% Percent",
+
+        "odi_lt70_percent":
+            "SpO2 <70% Percent",
+
+        "odi_lt60_percent":
+            "SpO2 <60% Percent",
+
+        "apnea_counts":
+            "Apnea counts (times)",
+
+        "hr_avg":
+            "HR Average",
+
+        "hr_max":
+            "HR Max",
+
+        "hr_lowest":
+            "HR Lowest",
+
+        "resp_avg":
+            "RR Average",
+
+        "resp_max":
+            "RR Max",
+
+        "resp_lowest":
+            "RR Lowest",
+
+        "skin_temp_avg":
+            "SS Average",
+
+        "skin_temp_max":
+            "SS Max",
+
+        "skin_temp_lowest":
+            "SS Lowest"
+    }
+
+    sleep_original_df = (
+        sleep_original_df.rename(
+            columns=sleep_original_rename
+        )
+    )
+
+    # ------------------------------
+    # HRV Original
+    # ------------------------------
+
+    hrv_fields = [
+        "date",
+        "analyze_heartbeat_count",
+        "average_heart_rate",
+        "maximum_rr_interval",
+        "slowest_heart_rate",
+        "fastest_heart_rate",
+        "sdnn",
+        "sdann",
+        "rmssd",
+        "nn50",
+        "pnn50",
+        "triangle_idx",
+        "hfp",
+        "lfp",
+        "lf_hf"
+    ]
+
+    hrv_original_df = pd.DataFrame(
+        copy.deepcopy(
+            all_hrv_records
+        ),
+        columns=hrv_fields
+    )
+
+    if not hrv_original_df.empty:
+        hrv_original_df = (
+            hrv_original_df.sort_values(
+                by=["date"]
+            )
+        )
+
+    hrv_original_rename = {
+        "date":
+            "Date",
+
+        "analyze_heartbeat_count":
+            "Average heart beat count",
+
+        "average_heart_rate":
+            "Average heart rate",
+
+        "maximum_rr_interval":
+            "Maximum RR interval",
+
+        "slowest_heart_rate":
+            "Slowest heart rate",
+
+        "fastest_heart_rate":
+            "Fastest heart rate",
+
+        "sdnn":
+            "SDNN",
+
+        "sdann":
+            "SDANN",
+
+        "rmssd":
+            "RMSSD",
+
+        "nn50":
+            "NN50",
+
+        "pnn50":
+            "PNN50",
+
+        "triangle_idx":
+            "TriangleIdx",
+
+        "hfp":
+            "HFP",
+
+        "lfp":
+            "LFP",
+
+        "lf_hf":
+            "LF/HF"
+    }
+
+    hrv_original_df = (
+        hrv_original_df.rename(
+            columns=hrv_original_rename
+        )
+    )
+
+    # ========================================================
+    # 2. Build CONVERTED datasets from separate copies
+    # ========================================================
+
+    # ------------------------------
+    # BP Converted
+    # ------------------------------
+
+    bp_converted_records = (
+        build_converted_bp_records(
+            bp_export_records
+        )
+    )
+
+    bp_converted_fields = [
+        "date",
+        "sbp",
+        "sbp_measurement_time",
+        "sbp_last_calibration_datetime",
+        "dbp",
+        "dbp_measurement_time",
+        "dbp_last_calibration_datetime",
+        "before_sbp",
+        "before_dbp",
+        "after_sbp",
+        "after_dbp",
+        "recent_calibration_datetime"
+    ]
+
+    bp_converted_df = pd.DataFrame(
+        bp_converted_records,
+        columns=bp_converted_fields
+    )
+
+    if not bp_converted_df.empty:
+        bp_converted_df = (
+            bp_converted_df.sort_values(
+                by=[
+                    "date",
+                    "sbp_measurement_time"
+                ]
+            )
+        )
+
+    bp_converted_df = bp_converted_df.rename(
+        columns={
+            "date":
+                "Date",
+
+            "sbp":
+                "SBP (mmHg)",
+
+            "sbp_measurement_time":
+                "Measurement Time",
+
+            "sbp_last_calibration_datetime":
+                "Last calibration Date time",
+
+            "dbp":
+                "DBP (mmHg)",
+
+            "dbp_measurement_time":
+                "Measurement Time",
+
+            "dbp_last_calibration_datetime":
+                "Last calibration Date time",
+
+            "before_sbp":
+                "Before SBP (mmHg)",
+
+            "before_dbp":
+                "Before DBP (mmHg)",
+
+            "after_sbp":
+                "After SBP (mmHg)",
+
+            "after_dbp":
+                "After DBP (mmHg)",
+
+            "recent_calibration_datetime":
+                "Date Time"
+        }
+    )
+
+    # ------------------------------
+    # Sleep Converted
+    # ------------------------------
+
+    sleep_converted_records = (
+        convert_sleep_rows_for_analysis(
+            sleep_original_records
+        )
+    )
+
+    sleep_converted_df = pd.DataFrame(
+        sleep_converted_records,
+        columns=SLEEP_TEMPLATE_FIELDS
+    )
+
+    if not sleep_converted_df.empty:
+        sleep_converted_df = (
+            sleep_converted_df.sort_values(
+                by=["date"]
+            )
+        )
+
+    sleep_converted_rename = {
+        "date":
+            "Date",
+
+        "sdnn":
+            "SDNN (ms)",
+
+        "odi":
+            "ODI (events/hour)",
+
+        "summary_avg_hr":
+            "Avg HR (BPM)",
+
+        "avg_spo2":
+            "Avg SpO2 (%)",
+
+        "sleep_duration_time":
+            "Sleep Duration Time (minutes)",
+
+        "still_needed_time":
+            "Still Needed Time (minutes)",
+
+        "sleep_apnea_time_range":
+            "Sleep Apnea Time Range",
+
+        "nap_time_range":
+            "Nap Time Range",
+
+        "time_asleep":
+            "Time asleep (minutes)",
+
+        "awake_duration":
+            "Awake Time (minutes)",
+
+        "rem_duration":
+            "REM Time (minutes)",
+
+        "light_duration":
+            "Light Time (minutes)",
+
+        "deep_duration":
+            "Deep Time (minutes)",
+
+        "awake_percent":
+            "Awake Percent (%)",
+
+        "rem_percent":
+            "REM Percent (%)",
+
+        "light_percent":
+            "Light Percent (%)",
+
+        "deep_percent":
+            "Deep Percent (%)",
+
+        "spo2_lt95_time":
+            "<95% Time (minutes)",
+
+        "spo2_lt90_time":
+            "<90% Time (minutes)",
+
+        "spo2_lt85_time":
+            "<85% Time (minutes)",
+
+        "spo2_lt80_time":
+            "<80% Time (minutes)",
+
+        "spo2_lt70_time":
+            "<70% Time (minutes)",
+
+        "spo2_lt60_time":
+            "<60% Time (minutes)",
+
+        "spo2_lt95_percent":
+            "<95% Percent (%)",
+
+        "spo2_lt90_percent":
+            "<90% Percent (%)",
+
+        "spo2_lt85_percent":
+            "<85% Percent (%)",
+
+        "spo2_lt80_percent":
+            "<80% Percent (%)",
+
+        "spo2_lt70_percent":
+            "<70% Percent (%)",
+
+        "spo2_lt60_percent":
+            "<60% Percent (%)",
+
+        "spo2_below_90_total_duration":
+            (
+                "Total duration of blood oxygen "
+                "less than 90% (minutes)"
+            ),
+
+        "odi_lt95_frequency":
+            "SpO2 <95% Frequency (times)",
+
+        "odi_lt90_frequency":
+            "SpO2 <90% Frequency (times)",
+
+        "odi_lt85_frequency":
+            "SpO2 <85% Frequency (times)",
+
+        "odi_lt80_frequency":
+            "SpO2 <80% Frequency (times)",
+
+        "odi_lt70_frequency":
+            "SpO2 <70% Frequency (times)",
+
+        "odi_lt60_frequency":
+            "SpO2 <60% Frequency (times)",
+
+        "odi_lt95_percent":
+            "SpO2 <95% Percent (%)",
+
+        "odi_lt90_percent":
+            "SpO2 <90% Percent (%)",
+
+        "odi_lt85_percent":
+            "SpO2 <85% Percent (%)",
+
+        "odi_lt80_percent":
+            "SpO2 <80% Percent (%)",
+
+        "odi_lt70_percent":
+            "SpO2 <70% Percent (%)",
+
+        "odi_lt60_percent":
+            "SpO2 <60% Percent (%)",
+
+        "apnea_counts":
+            "Apnea counts (times)",
+
+        "hr_avg":
+            "HR Average (BPM)",
+
+        "hr_max":
+            "HR Max (BPM)",
+
+        "hr_lowest":
+            "HR Lowest (BPM)",
+
+        "resp_avg":
+            "RR Average (brpm)",
+
+        "resp_max":
+            "RR Max (brpm)",
+
+        "resp_lowest":
+            "RR Lowest (brpm)",
+
+        "skin_temp_avg":
+            "SS Average (°F)",
+
+        "skin_temp_max":
+            "SS Max (°F)",
+
+        "skin_temp_lowest":
+            "SS Lowest (°F)"
+    }
+
+    sleep_converted_df = (
+        sleep_converted_df.rename(
+            columns=sleep_converted_rename
+        )
+    )
+
+    # ------------------------------
+    # HRV Converted
+    # ------------------------------
+
+    hrv_converted_records = (
+        build_converted_hrv_records(
+            all_hrv_records
+        )
+    )
+
+    hrv_converted_df = pd.DataFrame(
+        hrv_converted_records,
+        columns=hrv_fields
+    )
+
+    if not hrv_converted_df.empty:
+        hrv_converted_df = (
+            hrv_converted_df.sort_values(
+                by=["date"]
+            )
+        )
+
+    hrv_converted_df = hrv_converted_df.rename(
+        columns={
+            "date":
+                "Date",
+
+            "analyze_heartbeat_count":
+                "Average heart beat count",
+
+            "average_heart_rate":
+                "Average heart rate (BPM)",
+
+            "maximum_rr_interval":
+                "Maximum RR interval (ms)",
+
+            "slowest_heart_rate":
+                "Slowest heart rate (BPM)",
+
+            "fastest_heart_rate":
+                "Fastest heart rate (BPM)",
+
+            "sdnn":
+                "SDNN (ms)",
+
+            "sdann":
+                "SDANN (ms)",
+
+            "rmssd":
+                "RMSSD (ms)",
+
+            "nn50":
+                "NN50 (count)",
+
+            "pnn50":
+                "PNN50 (%)",
+
+            "triangle_idx":
+                "TriangleIdx",
+
+            "hfp":
+                "HFP (ms²)",
+
+            "lfp":
+                "LFP (ms²)",
+
+            "lf_hf":
+                "LF/HF ratio"
+        }
+    )
+
+    # ========================================================
+    # 3. Write EXACTLY TWO worksheets
+    # ========================================================
+
+    with pd.ExcelWriter(
+        OUTPUT_FILE,
+        engine="openpyxl"
+    ) as writer:
+        original_startrow = 0
+
+        original_startrow = (
+            _write_dataframe_section(
+                writer,
+                "Original",
+                original_startrow,
+                "BP",
+                bp_original_df
+            )
+        )
+
+        original_startrow = (
+            _write_dataframe_section(
+                writer,
+                "Original",
+                original_startrow,
+                "Sleep",
+                sleep_original_df
+            )
+        )
+
+        _write_dataframe_section(
+            writer,
+            "Original",
+            original_startrow,
+            "HRV",
+            hrv_original_df
+        )
+
+        converted_startrow = 0
+
+        converted_startrow = (
+            _write_dataframe_section(
+                writer,
+                "Converted",
+                converted_startrow,
+                "BP",
+                bp_converted_df
+            )
+        )
+
+        converted_startrow = (
+            _write_dataframe_section(
+                writer,
+                "Converted",
+                converted_startrow,
+                "Sleep",
+                sleep_converted_df
+            )
+        )
+
+        _write_dataframe_section(
+            writer,
+            "Converted",
+            converted_startrow,
+            "HRV",
+            hrv_converted_df
+        )
+
+        _autofit_two_tab_workbook(
+            writer.book
+        )
+
+    print("\n" + "=" * 70)
+    print(
+        "Excel exported successfully."
+    )
+    print(
+        f"File: {OUTPUT_FILE}"
+    )
+    print(
+        "Worksheets: Original, Converted"
+    )
+    print("=" * 70)
+
+
+# ============================================================
+# Main
+# ============================================================
+
+def main():
+    driver = None
+
+    all_bp_records = []
+    all_sleep_records = []
+    all_hrv_records = []
+
+    daily_counts = {}
+
+    try:
+        driver = create_driver()
+
+        wait = WebDriverWait(
+            driver,
+            20
+        )
+
+        time.sleep(3)
+
+        open_daily_flow(
+            driver
+        )
+
+        for target_date in date_range(
+            START_DATE,
+            END_DATE
+        ):
+            print("\n\n")
+            print("#" * 70)
+
+            print(
+                f"PROCESSING DATE: "
+                f"{target_date.isoformat()}"
+            )
+
+            print("#" * 70)
+
+            open_calendar(
+                driver,
+                wait
+            )
+
+            select_date(
+                driver,
+                wait,
+                target_date
+            )
+
+            (
+                day_bp_records,
+                day_sleep_records
+            ) = extract_all_daily_records(
+                driver,
+                target_date
+            )
+
+            counts = count_day_records(
+                day_bp_records,
+                day_sleep_records
+            )
+
+            daily_counts[
+                target_date.isoformat()
+            ] = counts
+
+            all_bp_records.extend(
+                day_bp_records
+            )
+
+            all_sleep_records.extend(
+                day_sleep_records
+            )
+
+            print_day_results(
+                target_date,
+                day_bp_records,
+                day_sleep_records
+            )
+
+            time.sleep(1)
+
+        all_bp_records = (
+            deduplicate_bp_records(
+                all_bp_records
+            )
+        )
+
+        all_sleep_records = (
+            deduplicate_sleep_records(
+                all_sleep_records
+            )
+        )
+
+        # ----------------------------------------------------
+        # Phase 2: HRV
+        # ----------------------------------------------------
+
+        try:
+            all_hrv_records = (
+                extract_all_hrv_records(
+                    driver,
+                    wait
+                )
+            )
+
+        except Exception as hrv_error:
+            print("\nHRV PHASE ERROR:")
+            print(hrv_error)
+
+            all_hrv_records = (
+                build_hrv_error_records(
+                    hrv_error
+                )
+            )
+
+            try:
+                driver.save_screenshot(
+                    "debug_hrv_phase.png"
+                )
+
+                with open(
+                    "debug_hrv_phase.xml",
+                    "w",
+                    encoding="utf-8"
+                ) as file:
+                    file.write(
+                        driver.page_source
+                    )
+
+                print(
+                    "HRV debug files saved:"
+                )
+                print(
+                    "  debug_hrv_phase.png"
+                )
+                print(
+                    "  debug_hrv_phase.xml"
+                )
+
+            except Exception:
+                pass
+
+        # Add HRV status to daily summary counts.
+        for record in all_hrv_records:
+            date_text = record[
+                "date"
+            ]
+
+            if date_text not in daily_counts:
+                daily_counts[
+                    date_text
+                ] = {
+                    "forecast": 0,
+                    "calibration": 0,
+                    "nap": 0,
+                    "sleep_tracking": 0,
+                    "sleep_apnea": 0,
+                    "sleep_detail": 0,
+                    "hrv": 0
+                }
+
+            daily_counts[
+                date_text
+            ][
+                "hrv"
+            ] = (
+                1
+                if record.get(
+                    "status"
+                )
+                in {
+                    "Extracted",
+                    "Partial"
+                }
+                else
+                0
+            )
+
+        total_forecasts = sum(
+            1
+            for record in all_bp_records
+            if (
+                record["type"]
+                == "BP Forecast"
+            )
+        )
+
+        total_naps = sum(
+            1
+            for record in all_sleep_records
+            if (
+                record["type"].lower()
+                == "nap"
+            )
+        )
+
+        total_sleep_tracking = sum(
+            1
+            for record in all_sleep_records
+            if (
+                record["type"].lower()
+                == "sleep tracking"
+            )
+        )
+
+        total_sleep_apnea = sum(
+            1
+            for record in all_sleep_records
+            if (
+                record["type"].lower()
+                == "sleep apnea"
+            )
+        )
+
+        total_sleep_details = sum(
+            1
+            for record in all_sleep_records
+            if (
+                record.get(
+                    "detail_status"
+                )
+                == "Extracted"
+            )
+        )
+
+        total_hrv_records = sum(
+            1
+            for record in all_hrv_records
+            if (
+                record.get(
+                    "status"
+                )
+                in {
+                    "Extracted",
+                    "Partial"
+                }
+            )
+        )
+
+        print("\n")
+        print("=" * 70)
+        print(
+            "BATCH EXTRACTION COMPLETE"
+        )
+        print("=" * 70)
+
+        print(
+            f"Date range: "
+            f"{START_DATE.isoformat()} "
+            f"to "
+            f"{END_DATE.isoformat()}"
+        )
+
+        print(
+            f"Total BP Forecasts: "
+            f"{total_forecasts}"
+        )
+
+        print(
+            f"Total Naps: "
+            f"{total_naps}"
+        )
+
+        print(
+            f"Total Sleep Tracking records: "
+            f"{total_sleep_tracking}"
+        )
+
+        print(
+            f"Total Sleep Apnea records: "
+            f"{total_sleep_apnea}"
+        )
+
+        print(
+            f"Total Sleep Details extracted: "
+            f"{total_sleep_details}"
+        )
+
+        print(
+            f"Total HRV records extracted: "
+            f"{total_hrv_records}"
+        )
+
+        export_to_excel(
+            all_bp_records,
+            all_sleep_records,
+            all_hrv_records,
+            daily_counts
+        )
+
+        print(
+            "\nExtraction and Excel export are complete."
+        )
+
+    except Exception as error:
+        print("\nERROR:")
+        print(error)
+
+        if driver is not None:
+            try:
+                driver.save_screenshot(
+                    "debug_batch_data.png"
+                )
+
+                with open(
+                    "debug_batch_data.xml",
+                    "w",
+                    encoding="utf-8"
+                ) as file:
+                    file.write(
+                        driver.page_source
+                    )
+
+                print(
+                    "\nDebug files saved:"
+                )
+                print(
+                    "  debug_batch_data.png"
+                )
+                print(
+                    "  debug_batch_data.xml"
+                )
+
+            except Exception:
+                pass
+
+    finally:
+        if driver is not None:
+            try:
+                driver.quit()
+
+                print(
+                    "\nAppium session closed."
+                )
+
+            except Exception as quit_error:
+                # The Appium session may already have expired or
+                # terminated. At this point extraction/export has
+                # already completed, so this is only a cleanup issue.
+                print(
+                    "\nAppium session was already closed "
+                    "or could not be closed cleanly."
+                )
+
+                print(
+                    "Cleanup message:",
+                    type(quit_error).__name__
+                )
+
+
+if __name__ == "__main__":
+    main()
+
