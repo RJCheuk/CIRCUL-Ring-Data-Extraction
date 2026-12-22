@@ -93,6 +93,8 @@ INSIGHT_ALL_FIELDS = [
     "hrv_hfp",
     "hrv_lfp",
     "hrv_hf_lf",
+    "hrv_summary_source",
+    "hrv_detail_source",
 
     # Sleep Apnea
     "sleep_apnea_average",
@@ -187,6 +189,8 @@ INSIGHT_ALL_HEADERS = {
     "hrv_hfp": "HFP",
     "hrv_lfp": "LFP",
     "hrv_hf_lf": "HF/LF",
+    "hrv_summary_source": "HRV Summary Source",
+    "hrv_detail_source": "HRV Detail Source",
 
     "sleep_apnea_average": "Sleep Apnea: Average",
     "sleep_apnea_classification": "Sleep Apnea: Classification",
@@ -430,6 +434,9 @@ CARD_SPECS = {
 # intentional: summary text such as the large HRV "RMSSD" label is never
 # allowed to populate the expanded RMSSD row.
 SLEEP_DETAIL_ROWS = {
+    "still needed": "sleep_still_needed",
+    "still needed time": "sleep_still_needed",
+    "sleep still needed": "sleep_still_needed",
     "bedtime": "sleep_bedtime",
     "wake up": "sleep_wake_up",
     "awake time": "sleep_awake_time",

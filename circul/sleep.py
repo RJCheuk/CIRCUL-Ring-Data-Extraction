@@ -879,8 +879,10 @@ def collect_sleep_debt_values(
     insight_sleep_duration.
 
     "Still Needed Time" appears in the requested spreadsheet
-    template, but the inspected custom sleep_child_track view
-    does not expose a reliable text value, so it remains blank.
+    template, but the current Metrics Sleep summary and the
+    ``sleep_child_track`` detail container expose no text or value
+    resource for it. Keep it blank rather than imputing or hard-coding
+    a value such as ``0min``.
     """
 
     sleep_duration = (

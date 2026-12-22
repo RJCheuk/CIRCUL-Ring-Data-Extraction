@@ -1281,6 +1281,8 @@ def _write_insight_all_sheet(
                 "hrv_hfp",
                 "hrv_lfp",
                 "hrv_hf_lf",
+                "hrv_summary_source",
+                "hrv_detail_source",
             ],
             {
                 "date": "Date",
@@ -1292,6 +1294,8 @@ def _write_insight_all_sheet(
                 "hrv_hfp": "HFP",
                 "hrv_lfp": "LFP",
                 "hrv_hf_lf": "HF/LF",
+                "hrv_summary_source": "HRV Summary Source",
+                "hrv_detail_source": "HRV Detail Source",
             },
         ),
         (

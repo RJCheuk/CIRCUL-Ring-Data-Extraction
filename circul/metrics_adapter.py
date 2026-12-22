@@ -1,7 +1,8 @@
 """Adapters from the validated Metrics V3 result to the existing v11 outputs.
 
 The Dec-2026 production requirement is Metrics-only:
-    Metrics summary + Sleep / Activity / Body Energy / HRV / Sleep Apnea detail.
+    Metrics summary + Sleep / Activity / Body Energy / HRV / Sleep Apnea /
+    BP Forecast / Workout / Nap detail.
 
 This module converts that result into the stable record shapes already consumed
 by excel_export.py, data_verification.py and abnormal_values.py.  No app
@@ -26,11 +27,23 @@ COMPARABLE_SUMMARY_FIELDS = {
     "body_energy_score",
     "body_energy_restored",
     "body_energy_expended",
+
+    # BP Forecast summary card vs Metrics BP record
+    "bp_forecast_measurement_time",
+    "bp_forecast_sbp",
+    "bp_forecast_dbp",
 }
 
 
 def _copy_record(value):
     return copy.deepcopy(value) if isinstance(value, dict) else {}
+
+
+def _fill_missing_fields(target, source, mapping):
+    """Copy detail values into empty legacy fields without overwriting data."""
+    for target_field, source_field in mapping.items():
+        if target.get(target_field) is None and source.get(source_field) is not None:
+            target[target_field] = source[source_field]
 
 
 def _good_status(record):
@@ -48,6 +61,36 @@ def _metrics_snapshot(summary, details):
     to display the complete Metrics snapshot without changing excel_export.py.
     """
     snapshot = _copy_record(summary)
+
+    # The Metrics summary and the Sleep detail page expose complementary
+    # fields.  Preserve any summary value, then use the detail page for fields
+    # that the legacy Insight-All schema still expects.
+    sleep = _copy_record(details.get("sleep"))
+    _fill_missing_fields(snapshot, sleep, {
+        "sleep_wake_up": "wake_up",
+        "sleep_awake_time": "awake_duration",
+        "sleep_rem_time": "rem_duration",
+        "sleep_light_time": "light_duration",
+        "sleep_deep_time": "deep_duration",
+        "sleep_asleep_time": "time_asleep",
+        "sleep_max_hr": "hr_max",
+        "sleep_avg_hr": "hr_avg",
+        "sleep_avg_spo2": "avg_spo2",
+        "sleep_recovery": "sleep_recovery",
+    })
+    if snapshot.get("sleep_nap_1") is None:
+        snapshot["sleep_nap_1"] = sleep.get("nap_time_range")
+
+    # Activity detail currently contains the raw activity metrics.  Keep the
+    # existing summary cards authoritative, but allow detail values to fill
+    # the same legacy fields when a summary value is absent.  Progress and
+    # resting-calorie fields are intentionally not derived from raw values.
+    activity = _copy_record(details.get("activity"))
+    _fill_missing_fields(snapshot, activity, {
+        "activity_duration": "activity_time",
+        "activity_steps": "total_steps",
+        "activity_calories": "activity_burn",
+    })
 
     body = _copy_record(details.get("body_energy"))
     snapshot.update({
@@ -76,16 +119,31 @@ def _metrics_snapshot(summary, details):
     ):
         snapshot[field] = apnea.get(field)
 
-    # Keep the standalone HRV detail visible in the same snapshot worksheet.
+    # Keep the standalone HRV detail visible in the same snapshot worksheet,
+    # but never overwrite an HRV value already read from the expanded Metrics
+    # summary card.  The two pages can expose different statistical scopes.
     hrv = _copy_record(details.get("hrv"))
-    snapshot.update({
-        "hrv_sdnn": hrv.get("sdnn"),
-        "hrv_sdann": hrv.get("sdann"),
-        "hrv_rmssd": hrv.get("rmssd"),
-        "hrv_hfp": hrv.get("hfp"),
-        "hrv_lfp": hrv.get("lfp"),
-        "hrv_hf_lf": hrv.get("lf_hf"),
+    _fill_missing_fields(snapshot, hrv, {
+        "hrv_sdnn": "sdnn",
+        "hrv_sdann": "sdann",
+        "hrv_rmssd": "rmssd",
+        "hrv_hfp": "hfp",
+        "hrv_lfp": "lfp",
+        "hrv_hf_lf": "lf_hf",
     })
+    snapshot["hrv_summary_source"] = (
+        "Metrics summary card"
+        if any(
+            summary.get(field) is not None
+            for field in ("hrv_rmssd_change", "hrv_base", "sleep_hrv")
+        )
+        else None
+    )
+    snapshot["hrv_detail_source"] = (
+        hrv.get("source") or "Metrics > HRV module"
+        if hrv
+        else None
+    )
 
     snapshot["cards_found"] = summary.get(
         "cards_found",
@@ -119,6 +177,10 @@ def adapt_metrics_batch(metrics_records):
     all_sleep_records = []
     all_hrv_records = []
     all_activity_records = []
+    all_bp_records = []
+    all_workout_summary_records = []
+    all_workout_detail_records = []
+    all_nap_detail_records = []
     all_body_energy_records = []
     all_insight_all_records = []
     verification_summary_records = []
@@ -128,6 +190,7 @@ def adapt_metrics_batch(metrics_records):
         date_text = day.get("date")
         summary = _copy_record(day.get("summary"))
         details = day.get("details") or {}
+        nap_details = day.get("nap_details") or []
 
         summary["date"] = summary.get("date") or date_text
 
@@ -156,7 +219,55 @@ def adapt_metrics_batch(metrics_records):
         activity = _copy_record(details.get("activity"))
         if activity:
             activity["date"] = activity.get("date") or date_text
+            all_workout_summary_records.extend(
+                activity.get("workout_summaries") or []
+            )
+            all_workout_detail_records.extend(
+                activity.get("workout_details") or []
+            )
             all_activity_records.append(activity)
+
+        all_nap_detail_records.extend(nap_details)
+
+        bp = _copy_record(details.get("bp_forecast"))
+        bp_source = bp
+        if not any(
+            bp.get(field) not in {None, ""}
+            for field in (
+                "bp_forecast_sbp",
+                "bp_forecast_dbp",
+                "bp_forecast_measurement_time",
+            )
+        ):
+            bp_source = summary
+        bp_available = False
+        if bp_source:
+            bp_record = {
+                "date": date_text,
+                "sbp": bp_source.get("bp_forecast_sbp"),
+                "sbp_measurement_time": bp_source.get(
+                    "bp_forecast_measurement_time"
+                ),
+                "sbp_last_calibration_datetime": None,
+                "dbp": bp_source.get("bp_forecast_dbp"),
+                "dbp_measurement_time": bp_source.get(
+                    "bp_forecast_measurement_time"
+                ),
+                "dbp_last_calibration_datetime": None,
+                "recent_calibration_before": None,
+                "recent_calibration_after": None,
+                "recent_calibration_datetime": None,
+                "detail_status": bp_source.get("status", "No Data"),
+                "source": bp_source.get(
+                    "source", "Metrics > BP Forecasts inline card"
+                ),
+            }
+            if any(
+                bp_record.get(field) not in {None, ""}
+                for field in ("sbp", "dbp", "sbp_measurement_time")
+            ):
+                all_bp_records.append(bp_record)
+                bp_available = True
 
         body = _copy_record(details.get("body_energy"))
         if body:
@@ -172,9 +283,9 @@ def adapt_metrics_batch(metrics_records):
         )
 
         daily_counts[date_text] = {
-            "forecast": 0,
+            "forecast": 1 if bp_available else 0,
             "calibration": 0,
-            "nap": 1 if sleep.get("nap_time_range") else 0,
+            "nap": len(nap_details) or (1 if sleep.get("nap_time_range") else 0),
             "sleep_tracking": 1 if _good_status(sleep) else 0,
             "sleep_apnea": 1 if _good_status(sleep_apnea) else 0,
             "sleep_detail": (
@@ -188,6 +299,10 @@ def adapt_metrics_batch(metrics_records):
         "all_sleep_records": all_sleep_records,
         "all_hrv_records": all_hrv_records,
         "all_activity_records": all_activity_records,
+        "all_bp_records": all_bp_records,
+        "all_workout_summary_records": all_workout_summary_records,
+        "all_workout_detail_records": all_workout_detail_records,
+        "all_nap_detail_records": all_nap_detail_records,
         "all_body_energy_records": all_body_energy_records,
         "all_insight_all_records": all_insight_all_records,
         "verification_summary_records": verification_summary_records,

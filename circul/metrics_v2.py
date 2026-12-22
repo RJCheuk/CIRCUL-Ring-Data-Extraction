@@ -10,9 +10,10 @@ many old summary resource IDs.  Summary parsing therefore reuses the existing
 ``insight_all`` card readers.  ``More`` now opens dedicated child detail pages;
 those pages are handed to existing parsers where the detail layout is unchanged. The redesigned HRV module has a new compact detail layout and is parsed separately.
 
-This module is intentionally additive and writes no Excel by itself.  First run
-``test_metrics_v2.py`` and compare the JSON with the known 2026-10-10 baseline.
-After that passes, the records can be wired into the existing Excel exporter.
+This module is intentionally additive and writes no Excel by itself.  It also
+keeps the child-page results for Workout and Nap so the adapter can route them
+to the existing Excel exporter without reopening the obsolete Daily Flow
+workflow.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import time
 from datetime import date
 
 from appium.webdriver.common.appiumby import AppiumBy
+from selenium.webdriver.support.ui import WebDriverWait
 
 from .calendar_utils import date_range, open_calendar, select_date
 from .config import START_DATE, END_DATE
@@ -36,18 +38,28 @@ from .metrics_navigation import (
 from .sleep import extract_sleep_detail
 from .activity import extract_activity_current_date
 from .hrv import extract_hrv_current_date
+from .nap import extract_naps_current_date
+from .workout import extract_workouts_current_date
 from . import insight_all as legacy_cards
 
 
-SUMMARY_MODULES = ("sleep", "activity", "body_energy", "hrv", "sleep_apnea")
-DETAIL_MODULES = ("sleep", "activity", "body_energy", "hrv", "sleep_apnea")
+SUMMARY_MODULES = (
+    "sleep",
+    "activity",
+    "body_energy",
+    "hrv",
+    "sleep_apnea",
+    "bp_forecast",
+)
+DETAIL_MODULES = SUMMARY_MODULES
 
-_SUMMARY_READERS = {
-    "sleep": legacy_cards._read_sleep_summary,
-    "activity": legacy_cards._read_activity_summary,
-    "body_energy": legacy_cards._read_body_energy_summary,
-    "hrv": legacy_cards._read_hrv_summary,
-    "sleep_apnea": legacy_cards._read_sleep_apnea_summary,
+_SUMMARY_EXTRACTORS = {
+    "sleep": legacy_cards.extract_sleep_card,
+    "activity": legacy_cards.extract_activity_card,
+    "body_energy": legacy_cards.extract_body_energy_card,
+    "hrv": legacy_cards.extract_hrv_card,
+    "sleep_apnea": legacy_cards.extract_sleep_apnea_card,
+    "bp_forecast": legacy_cards.extract_bp_forecast_card,
 }
 
 
@@ -67,19 +79,18 @@ def extract_metrics_summary_current_date(driver, target_date):
     module_status = {}
 
     for module in SUMMARY_MODULES:
-        aliases = legacy_cards.CARD_SPECS[module]["aliases"]
-        audit = legacy_cards._new_audit(module)
-
         try:
-            card_info = legacy_cards._locate_card(driver, aliases)
-            if not card_info:
+            extracted_audit = _SUMMARY_EXTRACTORS[module](driver, record)
+            if not extracted_audit.get("found"):
                 module_status[module] = "Not present"
                 continue
 
-            audit["found"] = True
-            _SUMMARY_READERS[module](card_info["card"], record, audit)
             found.append(module)
-            module_status[module] = "Summary extracted"
+            module_status[module] = (
+                "Summary and expanded rows extracted"
+                if extracted_audit.get("expanded")
+                else "Summary extracted"
+            )
 
         except Exception as error:
             module_status[module] = f"Summary failed: {type(error).__name__}"
@@ -578,6 +589,42 @@ def extract_body_energy_metrics_detail_current(driver, target_date):
     return result
 
 
+def extract_bp_forecast_metrics_detail_current(driver, target_date):
+    """Extract the BP Forecast card from the Metrics feed.
+
+    The redesigned Metrics feed keeps BP Forecasts in the same expandable
+    ``insight_rv`` card structure as the other inline modules.  Reuse the
+    resource-id-backed BP row parser instead of the old Daily Flow navigation.
+    """
+    open_metrics(driver)
+    scroll_metrics_to_top(driver)
+
+    record = _empty_summary_record(target_date)
+    audit = legacy_cards.extract_bp_forecast_card(driver, record)
+    observed = sorted(audit.get("observed", set()))
+    valued = [
+        key for key, value in record.items()
+        if key not in {"date", "status"}
+        and value not in {None, "", "--"}
+    ]
+
+    return {
+        "date": target_date.isoformat(),
+        "bp_forecast_measurement_time": record.get(
+            "bp_forecast_measurement_time"
+        ),
+        "bp_forecast_sbp": record.get("bp_forecast_sbp"),
+        "bp_forecast_dbp": record.get("bp_forecast_dbp"),
+        "bp_forecast_avg_dbp": record.get("bp_forecast_avg_dbp"),
+        "bp_forecast_min_dbp": record.get("bp_forecast_min_dbp"),
+        "bp_forecast_avg_sbp": record.get("bp_forecast_avg_sbp"),
+        "bp_forecast_max_sbp": record.get("bp_forecast_max_sbp"),
+        "observed_fields": observed,
+        "source": "Metrics > BP Forecasts inline card",
+        "status": "Extracted" if valued else "No Data",
+    }
+
+
 def extract_hrv_via_sleep_metric_current(driver, target_date):
     """Open the already-validated Sleep -> HRV generic detail page.
 
@@ -612,6 +659,13 @@ def extract_module_detail_current_date(driver, module, target_date):
         try:
             open_metrics_module_card_detail(driver, "activity")
             result = extract_activity_current_date(driver, target_date)
+            workout_summaries, workout_details = extract_workouts_current_date(
+                driver,
+                WebDriverWait(driver, 10),
+                target_date,
+            )
+            result["workout_summaries"] = workout_summaries
+            result["workout_details"] = workout_details
             result["source"] = "Metrics > Activity module"
             result["page_title"] = _current_page_title(driver)
             return result
@@ -636,6 +690,12 @@ def extract_module_detail_current_date(driver, module, target_date):
         finally:
             return_to_metrics(driver)
 
+    if module == "bp_forecast":
+        try:
+            return extract_bp_forecast_metrics_detail_current(driver, target_date)
+        finally:
+            return_to_metrics(driver)
+
     raise ValueError(f"No detail parser registered for {module}")
 
 
@@ -649,6 +709,17 @@ def extract_metrics_v2_current_date(driver, target_date):
     scroll_metrics_to_top(driver)
 
     summary = extract_metrics_summary_current_date(driver, target_date)
+    nap_details = []
+    try:
+        # Nap is entered from the expanded Sleep summary card, not from the
+        # standalone Sleep detail page.
+        nap_details = extract_naps_current_date(driver, target_date)
+    except Exception as error:
+        print(
+            "METRICS NAP DETAIL ERROR:",
+            type(error).__name__,
+            error,
+        )
     details = {}
     detail_status = {}
 
@@ -685,6 +756,7 @@ def extract_metrics_v2_current_date(driver, target_date):
         "summary": summary["record"],
         "summary_status": summary["module_status"],
         "details": details,
+        "nap_details": nap_details,
         "detail_status": detail_status,
     }
 

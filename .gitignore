@@ -35,6 +35,7 @@ debug_*.xml
 *_probe_output/
 chart_probe_output/
 ui_probe_output/
+sleep_detail_xml_*/
 
 # Generated test/result snapshots
 *_test_*.json
