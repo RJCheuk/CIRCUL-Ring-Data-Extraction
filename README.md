@@ -92,6 +92,43 @@ source .venv/bin/activate
 python main.py
 ```
 
+## Codex Agent integration
+
+This repository includes a project-local Codex skill under
+`.agents/skills/circul-extraction/`. When the repository is opened in Codex,
+the skill provides the operational workflow for environment checks, extraction,
+workbook validation, and UI-change diagnosis. The production parsers remain in
+`circul/`; the Agent layer operates around them.
+
+Run the complete Agent wrapper for a date range:
+
+```bash
+python .agents/skills/circul-extraction/scripts/run_extraction.py \
+  --start-date 2026-10-10 \
+  --end-date 2026-10-10
+```
+
+Check readiness without starting extraction:
+
+```bash
+python .agents/skills/circul-extraction/scripts/preflight_check.py
+```
+
+Validate an existing workbook without opening Appium:
+
+```bash
+python .agents/skills/circul-extraction/scripts/validate_output.py \
+  --workbook CIRCUL_DATA_2026-10-10_to_2026-10-10.xlsx \
+  --start-date 2026-10-10 \
+  --end-date 2026-10-10
+```
+
+One-off date overrides do not edit `circul/config.py`:
+
+```bash
+python main.py --start-date 2026-11-01 --end-date 2026-11-14
+```
+
 ## Current UI-redesign coverage
 
 Validated in the current Metrics-based workflow:

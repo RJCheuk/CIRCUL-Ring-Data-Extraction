@@ -2,6 +2,15 @@
 
 This file records the major development milestones intentionally preserved in this repository. It is not a list of every temporary probe or debug attempt.
 
+## December 2026 — Codex Agent integration
+
+- Added a project-local `circul-extraction` skill and root `AGENTS.md`.
+- Added preflight, extraction-wrapper, workbook-validation, date-range, setup,
+  and debug-bundle tools for Codex-assisted operation.
+- Added one-off CLI date overrides without editing persisted configuration.
+- Kept the deterministic Metrics extraction engine separate from the Agent
+  operator layer.
+
 ## December 2026 — Metrics UI field-availability audit
 
 Inspected the live Android hierarchy for the regression date `2026-10-10`.
