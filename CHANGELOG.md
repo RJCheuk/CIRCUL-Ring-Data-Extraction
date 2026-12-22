@@ -2,6 +2,15 @@
 
 This file records the major development milestones intentionally preserved in this repository. It is not a list of every temporary probe or debug attempt.
 
+## December 2026 — Metrics UI field-availability audit
+
+Inspected the live Android hierarchy for the regression date `2026-10-10`.
+The current Metrics UI does not expose `Still Needed Time` in either the Sleep
+summary or `Detail Sleep Information`, and the Awake row exposes `44min`
+without a percentage. These values therefore remain blank rather than being
+hard-coded or calculated with an unverified denominator. REM, Light, and Deep
+percentages remain parser-backed because the UI explicitly displays them.
+
 ## December 2026 — CIRCUL UI redesign migration
 
 The CIRCUL Android UI changed substantially. The production workflow was migrated from the earlier Daily Flow / Insight-oriented navigation to the new Metrics-centered layout.

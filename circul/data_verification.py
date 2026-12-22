@@ -119,10 +119,14 @@ VERIFICATION_SPECS = [
         "insight_field": "sleep_still_needed",
         "normalizer": "duration",
         "unit": "min",
-        # The primary Sleep extractor documents that this value is not always
-        # structurally exposed, so a one-sided blank is not an extraction error.
+        # The current Metrics UI does not expose this value in either the
+        # Sleep summary or Detail Sleep Information hierarchy, so a one-sided
+        # blank is an expected UI limitation rather than an extraction error.
         "missing_policy": "optional",
-        "note": "Primary Sleep UI does not always expose Still needed structurally.",
+        "note": (
+            "Current Metrics UI does not expose Still Needed Time; "
+            "blank is expected and is not imputed."
+        ),
     },
     {
         "section": "Sleep",

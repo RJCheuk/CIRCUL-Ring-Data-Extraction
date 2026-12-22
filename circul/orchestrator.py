@@ -2,10 +2,10 @@
 
 Production requirement:
     Metrics summary + module detail for Sleep, Activity, Body Energy, HRV,
-    and Sleep Apnea.
+    Sleep Apnea, BP Forecasts, Workout, and Nap.
 
-Legacy Daily Flow / Home / Insight / Nap navigation files remain in the
-repository for reference, but this orchestrator no longer calls them.
+    Legacy Daily Flow / Home navigation remains in the repository for
+    reference. Nap is now entered from the Metrics Sleep summary card.
 """
 
 import time
@@ -62,8 +62,18 @@ def main():
         adapted = adapt_metrics_batch(metrics_records)
 
         all_sleep_records = adapted["all_sleep_records"]
+        all_bp_records = adapted["all_bp_records"]
         all_hrv_records = adapted["all_hrv_records"]
         all_activity_records = adapted["all_activity_records"]
+        all_workout_summary_records = adapted[
+            "all_workout_summary_records"
+        ]
+        all_workout_detail_records = adapted[
+            "all_workout_detail_records"
+        ]
+        all_nap_detail_records = adapted[
+            "all_nap_detail_records"
+        ]
         all_body_energy_records = adapted["all_body_energy_records"]
         all_insight_all_records = adapted["all_insight_all_records"]
         verification_summary_records = adapted[
@@ -79,7 +89,7 @@ def main():
         # requirement.  This avoids false ORIGINAL_ONLY discrepancies.
         try:
             verification_records = build_data_verification_records(
-                all_bp_records=[],
+                all_bp_records=all_bp_records,
                 all_sleep_records=all_sleep_records,
                 all_hrv_records=all_hrv_records,
                 all_activity_records=all_activity_records,
@@ -109,7 +119,7 @@ def main():
         try:
             all_abnormal_value_records = (
                 build_abnormal_value_records(
-                    all_bp_records=[],
+                    all_bp_records=all_bp_records,
                     all_sleep_records=all_sleep_records,
                 )
             )
@@ -129,13 +139,13 @@ def main():
         # worksheet, Data Verification sheet, Abnormal Values behavior and
         # downstream Power Automate expectations.
         export_to_excel(
-            [],                         # all_bp_records
+            all_bp_records,
             all_sleep_records,
             all_hrv_records,
             all_activity_records,
-            [],                         # workout summaries
-            [],                         # workout details
-            [],                         # nap details
+            all_workout_summary_records,
+            all_workout_detail_records,
+            all_nap_detail_records,
             all_body_energy_records,
             [],                         # heart health
             [],                         # daily flow summary
@@ -157,6 +167,18 @@ def main():
         print(
             "Activity detail extracted: "
             f"{_count_good(all_activity_records)}"
+        )
+        print(
+            "BP Forecast records extracted: "
+            f"{len(all_bp_records)}"
+        )
+        print(
+            "Workout detail extracted: "
+            f"{_count_good(all_workout_detail_records)}"
+        )
+        print(
+            "Nap detail extracted: "
+            f"{_count_good(all_nap_detail_records)}"
         )
         print(
             "Body Energy detail extracted: "

@@ -98,6 +98,9 @@ Validated in the current Metrics-based workflow:
 
 - Sleep detail
 - Activity detail
+- BP Forecasts from the Metrics card
+- Workout summary and per-workout detail from Metrics Activity
+- Nap detail entered from the expanded Metrics Sleep summary
 - Body Energy inline detail
 - HRV detail
 - Sleep Apnea card/detail when data exist
@@ -105,7 +108,20 @@ Validated in the current Metrics-based workflow:
 - Abnormal-value screening for values available to the current production path
 - Excel Original / Converted outputs
 
-Some capabilities that existed in the pre-redesign workflow are retained in source/archive but are not currently part of the Metrics-only production path, including BP Forecast / calibration, Heart Health, legacy Daily Flow summary, legacy My Metrics, and the old standalone Nap workflow. See the protocol and `CHANGELOG.md` for details.
+Some capabilities that existed in the pre-redesign workflow are retained in source/archive but are not currently part of the Metrics-only production path, including BP calibration, Heart Health, legacy Daily Flow summary, and legacy My Metrics. See the protocol and `CHANGELOG.md` for details.
+
+### Current UI-limited Sleep fields
+
+The current Metrics UI was inspected on the regression date `2026-10-10`.
+The following fields remain blank by design because the UI does not expose
+their values in either the Metrics Sleep summary or `Detail Sleep Information`:
+
+- `Still Needed Time`
+- `Awake Percent`
+
+The extractor does not hard-code `0min` or derive `Awake Percent` from an
+assumed denominator. REM, Light, and Deep percentages are retained because
+the UI explicitly displays those percentages.
 
 ## Historical versions
 
