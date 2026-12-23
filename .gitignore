@@ -27,6 +27,8 @@ CIRCUL_BP_*
 *.log
 debug_*.png
 debug_*.xml
+debug_bundles/
+run_logs/
 *_debug.png
 *_debug.xml
 *_inspect/

@@ -31,6 +31,8 @@ The regression baseline used during the UI migration was `2026-10-10`.
 .
 ├── main.py
 ├── circul/                     # current production package
+├── .agents/                    # project-local Agent skills and tools
+├── AGENTS.md                   # shared Agent instructions
 ├── tests/                      # selected current regression tests
 ├── tools/                      # diagnostics / result verification
 ├── docs/                       # current protocol
@@ -90,6 +92,89 @@ Terminal 2:
 ```bash
 source .venv/bin/activate
 python main.py
+```
+
+## Agent integration: Codex and Gemini
+
+This repository includes a project-local Agent skill under
+`.agents/skills/circul-extraction/`. The skill follows the Agent Skills
+convention and can be used by Codex and Gemini in Android Studio. The root
+`AGENTS.md` provides shared project rules, while `SKILL.md` provides the
+on-demand CIRCUL workflow.
+
+The Agent layer operates around the deterministic production parsers in
+`circul/`; it does not replace or silently rewrite selectors. It provides:
+
+- environment and emulator preflight checks;
+- one-command extraction orchestration;
+- workbook structure and date validation;
+- date overrides without editing source configuration;
+- local log and UI-capture debug bundles; and
+- UI-change diagnosis guidance.
+
+### Using the skill in Codex
+
+Open the repository root in Codex and ask:
+
+```text
+Use the CIRCUL extraction skill to check whether this computer is ready.
+```
+
+For a complete run:
+
+```text
+Use the CIRCUL extraction skill to run the extraction for 2026-10-10
+and validate the workbook.
+```
+
+### Using the skill in Gemini in Android Studio
+
+Open this repository root in Android Studio Agent Mode. The project contains
+`AGENTS.md` and `.agents/skills/circul-extraction/SKILL.md`, which Gemini can
+use as project instructions and on-demand expertise. Ask Gemini:
+
+```text
+@circul-extraction
+
+Use the CIRCUL extraction skill to check whether this computer is ready.
+Do not modify any files.
+```
+
+If the skill is not shown by autocomplete, use the full prompt without the
+`@` prefix and make sure the project context includes the root `AGENTS.md`.
+Android Studio versions with older Agent file support may require the legacy
+`AGENT.md` filename instead of `AGENTS.md`.
+
+Both agents use the same repository scripts and therefore produce the same
+preflight, extraction, and validation results.
+
+Run the complete Agent wrapper for a date range:
+
+```bash
+python .agents/skills/circul-extraction/scripts/run_extraction.py \
+  --start-date 2026-10-10 \
+  --end-date 2026-10-10
+```
+
+Check readiness without starting extraction:
+
+```bash
+python .agents/skills/circul-extraction/scripts/preflight_check.py
+```
+
+Validate an existing workbook without opening Appium:
+
+```bash
+python .agents/skills/circul-extraction/scripts/validate_output.py \
+  --workbook CIRCUL_DATA_2026-10-10_to_2026-10-10.xlsx \
+  --start-date 2026-10-10 \
+  --end-date 2026-10-10
+```
+
+One-off date overrides do not edit `circul/config.py`:
+
+```bash
+python main.py --start-date 2026-11-01 --end-date 2026-11-14
 ```
 
 ## Current UI-redesign coverage
